@@ -1689,20 +1689,18 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
         <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-72 h-72 bg-amber-500/10 rounded-full blur-[90px] pointer-events-none"></div>
 
         <div className="relative z-10 flex flex-col items-center max-w-sm w-full text-center">
-          {/* Contenedor del Logo con sutil animación */}
+          {/* Contenedor del Logo con animación de enfoque */}
           <div className="relative mb-6">
             <div className="w-24 h-24 rounded-3xl bg-slate-900/90 border border-slate-800 shadow-2xl shadow-black/60 flex items-center justify-center p-3.5 backdrop-blur-md">
               <img 
                 src="/logo-olga.png?v=3" 
                 alt="O.L.G.A." 
-                className="w-full h-full object-contain animate-pulse"
+                className="w-full h-full object-contain olga-logo-focus"
                 onError={(e) => {
                   (e.target as HTMLElement).style.display = 'none';
                 }}
               />
             </div>
-            {/* Anillo de carga giratorio alrededor del logo */}
-            <div className="absolute -inset-1.5 rounded-[1.75rem] border-2 border-transparent border-t-[#FF3131] border-r-amber-500/50 animate-spin pointer-events-none"></div>
           </div>
 
           {/* Nombre y mensaje */}

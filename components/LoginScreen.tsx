@@ -530,7 +530,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, sessionRevoke
 
         {/* Icono O.L.G.A. */}
         <div className="w-20 h-20 bg-slate-800/80 rounded-3xl flex items-center justify-center mb-6 rotate-3 shadow-inner relative z-10 border border-white/10 backdrop-blur-sm">
-          <Sparkles className="w-10 h-10 text-[#FF3131] drop-shadow-md" />
+          <Sparkles className="w-10 h-10 text-[#FF3131] drop-shadow-md olga-logo-focus" />
         </div>
         
         <h1 className="text-3xl font-black text-white tracking-tight font-serif mb-2 relative z-10">O.L.G.A.</h1>
