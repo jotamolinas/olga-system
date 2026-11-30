@@ -32,6 +32,7 @@ export interface NotificationBellProps {
   currentUser?: any;
   workspaceId?: string;
   esAbogado?: boolean;
+  esMinisterioPublico?: boolean;
 }
 
 interface AlertaJudicial {
@@ -69,7 +70,8 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   onSelectExpediente,
   currentUser,
   workspaceId,
-  esAbogado = false
+  esAbogado = false,
+  esMinisterioPublico = false
 }) => {
   const [dropdownAbierto, setDropdownAbierto] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -150,7 +152,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
   // Pagarés activos: únicamente los de la cuenta/workspace autenticado actual (sin fallback a localStorage global)
   const pagaresEfectivos = useMemo(() => {
-    if (!activeUid || !Array.isArray(pagares) || pagares.length === 0) {
+    if (esMinisterioPublico || !activeUid || !Array.isArray(pagares) || pagares.length === 0) {
       return [];
     }
     return pagares.filter((pag: any) => {
@@ -161,7 +163,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       if (ownerCandidates.length === 0) return false;
       return ownerCandidates.some((id) => allowedOwnerIds.has(id));
     });
-  }, [pagares, activeUid, allowedOwnerIds]);
+  }, [pagares, activeUid, allowedOwnerIds, esMinisterioPublico]);
 
   // Cálculo Dinámico en Tiempo Real de Alertas Notariales
   const alertasNotariales = useMemo(() => {
@@ -331,7 +333,13 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         type="button"
         onClick={() => setDropdownAbierto(prev => !prev)}
         className="relative p-2 sm:p-2.5 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white rounded-xl border border-slate-700 transition-all flex items-center justify-center shadow-sm"
-        title={esAbogado ? 'Centro de Alertas (Plazos Procesales y Notificaciones)' : 'Centro de Alertas Notariales (Vencimientos y Cuotas)'}
+        title={
+          esMinisterioPublico
+            ? 'Centro de Alertas (Ministerio Público y Notificaciones)'
+            : esAbogado
+              ? 'Centro de Alertas (Plazos Procesales y Notificaciones)'
+              : 'Centro de Alertas Notariales (Vencimientos y Cuotas)'
+        }
         aria-label="Notificaciones"
       >
         <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -466,9 +474,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                 </div>
                 <p className="text-xs font-bold text-slate-800">No hay alertas pendientes</p>
                 <p className="text-[11px] text-slate-400 max-w-[240px] mx-auto leading-relaxed">
-                  {esAbogado
-                    ? 'Todos tus plazos procesales y alertas se encuentran al día en los próximos 5 días.'
-                    : 'Todos los pagarés, plazos procesales y cuotas se encuentran al día en los próximos 5 días.'}
+                  {esMinisterioPublico
+                    ? 'Todas tus actuaciones fiscales y notificaciones se encuentran al día.'
+                    : esAbogado
+                      ? 'Todos tus plazos procesales y alertas se encuentran al día en los próximos 5 días.'
+                      : 'Todos los pagarés, plazos procesales y cuotas se encuentran al día en los próximos 5 días.'}
                 </p>
               </div>
             ) : (

@@ -672,10 +672,17 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
   );
 
   const planActual = String(userProfile?.planActual || userProfile?.plan || userData?.planActual || userData?.plan || activePlan || 'basico').toLowerCase().trim();
-  const tipoPerfilNorm = String(userProfile?.tipoPerfil || userData?.tipoPerfil || '').trim().toLowerCase();
+  const tipoPerfilNorm = String(
+    userProfile?.tipoPerfil ||
+    (userProfile as any)?.tipodeperfil ||
+    userData?.tipoPerfil ||
+    (userData as any)?.tipodeperfil ||
+    ''
+  ).trim().toLowerCase();
   const esAbogado = tipoPerfilNorm === 'abogado';
   const esPlayero = tipoPerfilNorm === 'playero';
   const esSectorPublicoBeta = tipoPerfilNorm === 'sector_publico_beta';
+  const esMinisterioPublico = tipoPerfilNorm === 'ministerio_publico';
   const canUseExpedientes = esAbogado;
   // El skin dorado y efecto Glassmorphism es EXCLUSIVO para Plan Full. Plan Empresa usa el mismo skin de Plan Básico y Pro.
   const esPlanFull = role === 'admin' || currentUser?.email === 'jotamolinas@gmail.com' || planActual.includes('full');
@@ -865,16 +872,17 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
     }
     if (
       activeTab === 'contratos_uoc' ||
+      (activeTab === 'pagares' && esMinisterioPublico) ||
       (activeTab === 'licitaciones-dncp' && (!isStrictSuperAdmin || role !== 'admin')) ||
       (activeTab === 'whatsapp' && !canUseWhatsApp) ||
-      (activeTab === 'lienzo' && (!canUseLienzo || esAbogado)) ||
-      (activeTab === 'facturacion' && !canUsePresupuesto) ||
+      (activeTab === 'lienzo' && (!canUseLienzo || esAbogado || esMinisterioPublico)) ||
+      (activeTab === 'facturacion' && (!canUsePresupuesto || esMinisterioPublico)) ||
       (activeTab === 'expedientes' && !esAbogado) ||
       (activeTab === 'cotizador' && !esPlayero)
     ) {
       setActiveTab('tablero');
     }
-  }, [activeTab, canUseWhatsApp, canUseLienzo, canUsePresupuesto, esAbogado, esPlayero, esSectorPublicoBeta, isStrictSuperAdmin, role, isCheckingProfile, currentUser]);
+  }, [activeTab, canUseWhatsApp, canUseLienzo, canUsePresupuesto, esAbogado, esPlayero, esSectorPublicoBeta, esMinisterioPublico, isStrictSuperAdmin, role, isCheckingProfile, currentUser]);
 
   // Plan selection and Checkout Modal state
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
@@ -1240,15 +1248,15 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
               updates.telefono = user.phoneNumber;
               updates.phoneNumber = user.phoneNumber;
             }
+            const tipoDocNorm = String(data.tipoPerfil || (data as any).tipodeperfil || '').trim().toLowerCase();
+            const isPerfilNoNotarial = ['abogado', 'playero', 'inmobiliario', 'contador', 'sector_publico_beta', 'ministerio_publico'].includes(tipoDocNorm);
             if (!data.nombre) {
               updates.nombre =
                 user.displayName ||
                 (user.email ? user.email.split('@')[0] : '') ||
                 user.phoneNumber ||
-                'Mi Escribanía';
+                (tipoDocNorm === 'ministerio_publico' ? 'Ministerio Público' : 'Mi Escribanía');
             }
-            const tipoDocNorm = String(data.tipoPerfil || '').toLowerCase();
-            const isPerfilNoNotarial = ['abogado', 'playero', 'inmobiliario', 'contador', 'sector_publico_beta'].includes(tipoDocNorm);
             if (!data.escribania && !isPerfilNoNotarial) {
               updates.escribania = data.razonSocial || data.nombreInstitucion || 'Mi Escribanía';
             }
@@ -2268,7 +2276,9 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
             <div className="min-w-0 flex-1">
               <h1 className={`text-sm md:text-lg font-serif font-black ${isDarkLayout ? "text-white" : "text-slate-900"} tracking-tight leading-none truncate`}>
                 {isOperador 
-                  ? (workspaceName || "Escribanía Titular")
+                  ? (esMinisterioPublico
+                      ? (workspaceName && workspaceName !== 'Mi Escribanía' ? workspaceName : 'Ministerio Público')
+                      : (workspaceName || "Escribanía Titular"))
                   : esAbogado
                     ? (
                         userProfile?.razonSocial?.trim() ||
@@ -2281,8 +2291,20 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                         currentUser?.phoneNumber?.trim() ||
                         'Estudio Jurídico'
                       )
-                    : (() => {
-                        const tipoNorm = String(userProfile?.tipoPerfil || userData?.tipoPerfil || '').trim().toLowerCase();
+                    : esMinisterioPublico
+                      ? (
+                          userProfile?.razonSocial?.trim() ||
+                          userData?.razonSocial?.trim() ||
+                          customBranding.nombreInstitucion?.trim() ||
+                          (workspaceName && workspaceName !== 'Mi Escribanía' ? workspaceName.trim() : '') ||
+                          userProfile?.nombre?.trim() ||
+                          userData?.nombre?.trim() ||
+                          currentUser?.displayName?.trim() ||
+                          currentUser?.phoneNumber?.trim() ||
+                          'Ministerio Público'
+                        )
+                      : (() => {
+                        const tipoNorm = String(userProfile?.tipoPerfil || (userProfile as any)?.tipodeperfil || userData?.tipoPerfil || (userData as any)?.tipodeperfil || '').trim().toLowerCase();
                         const esComercial = tipoNorm === 'playero' || tipoNorm === 'inmobiliario' || tipoNorm === 'contador' || tipoNorm === 'sector_publico_beta';
                         if (esComercial) {
                           const comercialFallback =
@@ -2320,13 +2342,17 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
               </h1>
               <p className="text-[8px] md:text-[10px] text-slate-400 uppercase font-black tracking-widest mt-1 truncate">
                 {isOperador 
-                  ? `Operador Notarial • ${workspaceName || 'Escribanía Titular'}`
+                  ? (esMinisterioPublico
+                      ? `Operador Fiscal • ${workspaceName && workspaceName !== 'Mi Escribanía' ? workspaceName : 'Ministerio Público'}`
+                      : `Operador Notarial • ${workspaceName || 'Escribanía Titular'}`)
                   : esAbogado
                     ? 'Estudio Jurídico • Panel Legal'
-                    : (() => {
+                    : esMinisterioPublico
+                      ? 'Ministerio Público - Panel Fiscal'
+                      : (() => {
                         const regText = String(customBranding.registroNotarial || '').trim();
                         const matText = String(userData?.matricula || config.escribania.nro_registro || '').trim();
-                        const rawTipo = String(userProfile?.tipoPerfil || userData?.tipoPerfil || '').trim();
+                        const rawTipo = String(userProfile?.tipoPerfil || (userProfile as any)?.tipodeperfil || userData?.tipoPerfil || (userData as any)?.tipodeperfil || '').trim();
                         const tipoNorm = rawTipo.toLowerCase();
                         if (tipoNorm === 'sector_publico_beta') return 'Sector Público (Beta) • Gestión UOC';
                         if (tipoNorm === 'playero') return 'Playa de Vehículos • Panel Comercial';
@@ -2439,9 +2465,11 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
               currentUser={currentUser}
               workspaceId={currentWorkspaceId || workspaceId || currentUser?.uid || ''}
               esAbogado={esAbogado}
-              pagares={pagares}
+              esMinisterioPublico={esMinisterioPublico}
+              pagares={esMinisterioPublico ? [] : pagares}
               expedientes={esAbogado ? expedientes : []}
               onSelectPagare={(id) => {
+                if (esMinisterioPublico) return;
                 const found = pagares.find(p => p.id === id);
                 if (found) {
                   handleAbrirPagarePreview(found);
@@ -2455,9 +2483,11 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
               }}
             />
 
-            <div className="text-[10px] md:text-xs font-black text-slate-400 uppercase font-mono pb-0.5 hidden xs:block whitespace-nowrap shrink-0 flex-shrink-0">
-              Serie: PJE-{config?.anio_serie || new Date().getFullYear()}
-            </div>
+            {!esMinisterioPublico && (
+              <div className="text-[10px] md:text-xs font-black text-slate-400 uppercase font-mono pb-0.5 hidden xs:block whitespace-nowrap shrink-0 flex-shrink-0">
+                Serie: PJE-{config?.anio_serie || new Date().getFullYear()}
+              </div>
+            )}
           </div>
         </header>
 
@@ -2671,7 +2701,7 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
               />
             )}
 
-            {activeTab === 'pagares' && !esSectorPublicoBeta && (
+            {activeTab === 'pagares' && !esSectorPublicoBeta && !esMinisterioPublico && (
               <PagaresTab
                 pagares={visiblePagares}
                 onUpdatePagare={handleUpdatePagare}
@@ -2772,7 +2802,7 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
               />
             )}
 
-            {activeTab === 'lienzo' && !esAbogado && !esSectorPublicoBeta && (
+            {activeTab === 'lienzo' && !esAbogado && !esSectorPublicoBeta && !esMinisterioPublico && (
               isSoftBlocked && getExplicitAddonFlag('lienzoEnabled') !== true ? (
                 <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center max-w-lg mx-auto mt-12 shadow-2xl">
                   <Lock className="w-16 h-16 text-red-500 mx-auto mb-4" />
@@ -2809,7 +2839,7 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
               )
             )}
 
-            {activeTab === 'facturacion' && !esSectorPublicoBeta && (
+            {activeTab === 'facturacion' && !esSectorPublicoBeta && !esMinisterioPublico && (
               isSoftBlocked && getExplicitAddonFlag('presupuestoEnabled') !== true ? (
                 <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center max-w-lg mx-auto mt-12 shadow-2xl">
                   <Lock className="w-16 h-16 text-red-500 mx-auto mb-4" />
@@ -3247,17 +3277,23 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
         {/* Dynamic bottom bar info */}
         {role !== 'admin' && activeTab !== 'monitor' && (
         <footer className={`${isDarkLayout ? 'bg-[#16171E] border-white/10 text-slate-400' : 'bg-white/90 border-slate-200/80 text-slate-500'} border-t p-4 text-center text-[9px] font-mono tracking-widest uppercase mt-auto shrink-0 md:sticky md:bottom-0 backdrop-blur-sm print:hidden ${activeTab === 'chat' ? 'hidden md:block' : ''}`}>
-          SISTEMA O.L.G.A (ORGANIZACIÓN, LEGALIZACIÓN, GESTIÓN Y ADMINISTRACIÓN) — {esAbogado
-            ? 'GESTIÓN JURÍDICA Y PROCESAL'
-            : esSectorPublicoBeta
-              ? 'GESTIÓN DE CONTRATOS PÚBLICOS UOC'
-              : tipoPerfilNorm === 'playero'
-                ? 'PANEL COMERCIAL'
-                : tipoPerfilNorm === 'inmobiliario'
-                  ? 'GESTIÓN INMOBILIARIA'
-                  : tipoPerfilNorm === 'contador'
-                    ? 'PANEL TRIBUTARIO'
-                    : 'PROTOCOLO NOTARIAL'}
+          {esMinisterioPublico
+            ? 'SISTEMA O.L.G.A. - MINISTERIO PÚBLICO'
+            : (
+              <>
+                SISTEMA O.L.G.A (ORGANIZACIÓN, LEGALIZACIÓN, GESTIÓN Y ADMINISTRACIÓN) — {esAbogado
+                  ? 'GESTIÓN JURÍDICA Y PROCESAL'
+                  : esSectorPublicoBeta
+                    ? 'GESTIÓN DE CONTRATOS PÚBLICOS UOC'
+                    : tipoPerfilNorm === 'playero'
+                      ? 'PANEL COMERCIAL'
+                      : tipoPerfilNorm === 'inmobiliario'
+                        ? 'GESTIÓN INMOBILIARIA'
+                        : tipoPerfilNorm === 'contador'
+                          ? 'PANEL TRIBUTARIO'
+                          : 'PROTOCOLO NOTARIAL'}
+              </>
+            )}
         </footer>
       )}
       </main>

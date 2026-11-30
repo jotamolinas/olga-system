@@ -1310,7 +1310,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
   };
 
   const renderTipoPerfilBadge = (user: RegisteredUser) => {
-    const tipoRaw = String(user.tipoPerfil || user.raw?.tipoPerfil || '').trim().toLowerCase();
+    const tipoRaw = String(user.tipoPerfil || user.raw?.tipoPerfil || user.raw?.tipodeperfil || '').trim().toLowerCase();
     if (tipoRaw === 'abogado') {
       return (
         <span
@@ -1358,6 +1358,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
           title="Perfil: Sector Público (Beta) / UOC"
         >
           Sector Público
+        </span>
+      );
+    }
+    if (tipoRaw === 'ministerio_publico') {
+      return (
+        <span
+          className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider bg-purple-500/15 text-purple-300 border border-purple-500/30 shrink-0"
+          title="Perfil: Ministerio Público"
+        >
+          Ministerio Público
         </span>
       );
     }

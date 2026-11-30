@@ -35,7 +35,9 @@ export const useWorkspace = (currentUser: any, userProfile?: any) => {
         if (docSnap.exists() && isMounted) {
           const data = docSnap.data();
           setWorkspaceData(data);
-          const isAbogadoWs = String(data?.tipoPerfil || userProfile?.tipoPerfil || '').toLowerCase() === 'abogado';
+          const tipoWs = String(data?.tipoPerfil || (data as any)?.tipodeperfil || userProfile?.tipoPerfil || (userProfile as any)?.tipodeperfil || '').trim().toLowerCase();
+          const isAbogadoWs = tipoWs === 'abogado';
+          const isMinisterioWs = tipoWs === 'ministerio_publico';
           const resolvedName = String(
             data.razonSocial ||
             data.nombreInstitucion ||
@@ -43,7 +45,7 @@ export const useWorkspace = (currentUser: any, userProfile?: any) => {
             data.nombre ||
             ''
           ).trim();
-          setWorkspaceName(resolvedName || (isAbogadoWs ? 'Estudio Jurídico' : 'Mi Escribanía'));
+          setWorkspaceName(resolvedName || (isAbogadoWs ? 'Estudio Jurídico' : isMinisterioWs ? 'Ministerio Público' : 'Mi Escribanía'));
         }
       } catch (error) {
         console.error("Error UI:", error);
@@ -53,8 +55,10 @@ export const useWorkspace = (currentUser: any, userProfile?: any) => {
     if (isOperador && tenantId) {
       fetchWorkspaceProfile();
     } else if (currentUser || userProfile) {
-      const isAbogadoWs = String(userProfile?.tipoPerfil || currentUser?.tipoPerfil || '').toLowerCase() === 'abogado';
-      const ownName = userDisplayName || (isAbogadoWs ? 'Estudio Jurídico' : 'Mi Escribanía');
+      const tipoWs = String(userProfile?.tipoPerfil || (userProfile as any)?.tipodeperfil || currentUser?.tipoPerfil || (currentUser as any)?.tipodeperfil || '').trim().toLowerCase();
+      const isAbogadoWs = tipoWs === 'abogado';
+      const isMinisterioWs = tipoWs === 'ministerio_publico';
+      const ownName = userDisplayName || (isAbogadoWs ? 'Estudio Jurídico' : isMinisterioWs ? 'Ministerio Público' : 'Mi Escribanía');
       setWorkspaceName(ownName);
       setWorkspaceData(userProfile || currentUser);
     }

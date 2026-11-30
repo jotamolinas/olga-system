@@ -32,7 +32,9 @@ import {
   Lock,
   Loader2,
   Sparkles,
-  RefreshCw
+  RefreshCw,
+  Landmark,
+  ShieldAlert
 } from 'lucide-react';
 import { Persona, TipoPersona, TipoDocumento, Pagare } from '../types';
 import { consultarRUC, formatearRUCConDV, calcularDVParaguay } from '../services/dnitService';
@@ -81,11 +83,15 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
   esPlanFull
 }) => {
   // FASE 3: Asignación de Propiedad al Workspace
-  const { workspaceId } = useWorkspace(currentUser || auth?.currentUser, userData);
+  const { workspaceId, workspaceData } = useWorkspace(currentUser || auth?.currentUser, userData);
 
   // Guardián Blando de Recursos - Restricción de consultas a la API del DNIT
   const { diasRestantes, pruebaActiva, isTrialExpired, userData: liveUserData } = useTrialStatus(auth?.currentUser);
   const activeUserData = liveUserData || userData;
+  const tipoPerfilNorm = String(
+    workspaceData?.tipoPerfil || activeUserData?.tipoPerfil || userData?.tipoPerfil || ''
+  ).trim().toLowerCase();
+  const esSectorPublicoBeta = tipoPerfilNorm === 'sector_publico_beta' || tipoPerfilNorm === 'sector_publico';
   const rawPlan = String(activeUserData?.planActual || activeUserData?.plan || '').toLowerCase();
   const isFull = esPlanFull !== undefined ? esPlanFull : (rawPlan.includes('full') || (isAdmin && rawPlan.includes('full')));
   const isOperador = activeUserData?.rol === 'operador' || activeUserData?.role === 'operador';
@@ -106,6 +112,254 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
 
   const [loadingDnit, setLoadingDnit] = useState(false);
   const [feedbackDnit, setFeedbackDnit] = useState<string | null>(null);
+  const [loadingDncp, setLoadingDncp] = useState(false);
+  const [dncpFeedback, setDncpFeedback] = useState<string | null>(null);
+  const [dncpStatus, setDncpStatus] = useState<{
+    tipo: 'habilitado_rupe' | 'no_rupe' | 'inhabilitado' | 'pendiente';
+    estadoTexto: string;
+    rucConsultado: string;
+    motivo: string;
+    resolucion?: string;
+    vigencia?: string;
+    razonSocial?: string;
+  } | null>(null);
+
+  const handleVerificarDncp = async () => {
+    const rucRaw = nroDocumento.trim();
+    if (!rucRaw || rucRaw.length < 3) {
+      setDncpFeedback('Ingrese un RUC o número de documento para verificar en la DNCP.');
+      setTimeout(() => setDncpFeedback(null), 3500);
+      return;
+    }
+
+    setLoadingDncp(true);
+    setDncpFeedback(null);
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+
+    try {
+      const response = await fetch(
+        `https://olga-dncp-api-933976114072.us-central1.run.app/api/dncp/proveedor?ruc=${encodeURIComponent(rucRaw)}`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        }
+      );
+
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.ok || !contentType.includes('application/json')) {
+        setDncpStatus({
+          tipo: 'pendiente',
+          estadoTexto: 'Pendiente de conexión con API DNCP',
+          rucConsultado: rucRaw,
+          motivo: '',
+        });
+        return;
+      }
+
+      const data = await response.json();
+      if (!data || typeof data !== 'object' || (data.error && typeof data.habilitado !== 'boolean')) {
+        setDncpStatus({
+          tipo: 'pendiente',
+          estadoTexto: 'Pendiente de conexión con API DNCP',
+          rucConsultado: rucRaw,
+          motivo: '',
+        });
+        return;
+      }
+
+      let tipo: 'habilitado_rupe' | 'no_rupe' | 'inhabilitado' = 'habilitado_rupe';
+      let defaultEstadoTexto = 'Inscripto y Habilitado en RUPE';
+      let defaultMotivo = 'Proveedor inscripto en el RUPE y habilitado para contratar sin sanciones vigentes.';
+
+      if (data.habilitado === false) {
+        tipo = 'inhabilitado';
+        defaultEstadoTexto = 'Inhabilitado / Sancionado';
+        defaultMotivo = 'Proveedor con sanción o inhabilitación vigente en la DNCP.';
+      } else if (data.habilitado === true && data.inscriptoRupe === false) {
+        tipo = 'no_rupe';
+        defaultEstadoTexto = 'No inscripto en RUPE - Sin sanciones';
+        defaultMotivo = 'No registra sanciones, pero no figura inscripto en el RUPE.';
+      } else if (data.habilitado === true && data.inscriptoRupe === true) {
+        tipo = 'habilitado_rupe';
+        defaultEstadoTexto = 'Inscripto y Habilitado en RUPE';
+      } else {
+        const esInhabilitadoFallback = /INHABILITAD|SANCIONAD|SUSPENDID|BLOQUEAD/.test(
+          String(data.estado || '').toUpperCase()
+        );
+        tipo = esInhabilitadoFallback ? 'inhabilitado' : 'habilitado_rupe';
+        defaultEstadoTexto = esInhabilitadoFallback
+          ? 'Inhabilitado / Sancionado'
+          : 'Inscripto y Habilitado en RUPE';
+      }
+
+      const estadoTexto = String(data.estado || defaultEstadoTexto).trim();
+      const motivoRes = String(data.motivo ?? defaultMotivo).trim();
+      const resolucionRes = String(data.resolucion || data.nroResolucion || data.numero_resolucion || '').trim();
+      const vigenciaRes = String(data.vigencia || data.fechaVigencia || data.fecha_vigencia || '').trim();
+      const razonSocialRes = String(data.razonSocial || data.razon_social || data.nombre || '').trim();
+
+      setDncpStatus({
+        tipo,
+        estadoTexto,
+        rucConsultado: String(data.ruc || rucRaw).trim(),
+        motivo: motivoRes || defaultMotivo,
+        resolucion: resolucionRes || undefined,
+        vigencia: vigenciaRes || undefined,
+        razonSocial: razonSocialRes || undefined,
+      });
+    } catch {
+      setDncpStatus({
+        tipo: 'pendiente',
+        estadoTexto: 'Pendiente de conexión con API DNCP',
+        rucConsultado: rucRaw,
+        motivo: '',
+      });
+    } finally {
+      window.clearTimeout(timeoutId);
+      setLoadingDncp(false);
+    }
+  };
+
+  const renderDncpVerificationCard = () => {
+    if (!esSectorPublicoBeta) return null;
+    if (!loadingDncp && !dncpFeedback && !dncpStatus) return null;
+
+    return (
+      <div className="mt-2 space-y-1.5">
+        {loadingDncp && (
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-2 text-[11px] font-bold text-slate-700 animate-pulse">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
+            <span>Consultando estado en DNCP...</span>
+          </div>
+        )}
+
+        {dncpFeedback && !loadingDncp && (
+          <p className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg border bg-amber-50 text-amber-900 border-amber-200 leading-tight">
+            {dncpFeedback}
+          </p>
+        )}
+
+        {dncpStatus && !loadingDncp && (
+          dncpStatus.tipo === 'pendiente' ? (
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                    <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                    <span>Pendiente de conexión con API DNCP</span>
+                  </span>
+                  <span className="text-[10px] font-mono font-semibold text-slate-500">
+                    RUC {dncpStatus.rucConsultado}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDncpStatus(null)}
+                  className="text-slate-400 hover:text-slate-600 p-0.5 rounded transition-colors cursor-pointer shrink-0"
+                  title="Cerrar vista previa DNCP"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-snug">
+                No se pudo obtener respuesta de la API DNCP en este momento. Verificá la conexión e intentá nuevamente.
+              </p>
+            </div>
+          ) : (
+            <div
+              className={`p-3 rounded-xl border space-y-2 shadow-2xs ${
+                dncpStatus.tipo === 'habilitado_rupe'
+                  ? 'bg-emerald-50/75 border-emerald-200'
+                  : dncpStatus.tipo === 'no_rupe'
+                    ? 'bg-amber-50/85 border-amber-300'
+                    : 'bg-red-50/80 border-red-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                  {dncpStatus.tipo === 'habilitado_rupe' ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-emerald-600 text-white">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span>{dncpStatus.estadoTexto}</span>
+                    </span>
+                  ) : dncpStatus.tipo === 'no_rupe' ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-amber-600 text-white">
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                      <span>{dncpStatus.estadoTexto}</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-red-600 text-white">
+                      <ShieldAlert className="w-3 h-3 shrink-0" />
+                      <span>{dncpStatus.estadoTexto}</span>
+                    </span>
+                  )}
+                  <span className="text-[10px] font-mono font-bold text-slate-600">
+                    RUC {dncpStatus.rucConsultado}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDncpStatus(null)}
+                  className="text-slate-400 hover:text-slate-700 p-0.5 rounded transition-colors cursor-pointer shrink-0"
+                  title="Cerrar estado DNCP"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {dncpStatus.razonSocial && (
+                <p className="text-[11px] font-bold text-slate-900 leading-tight">
+                  {dncpStatus.razonSocial}
+                </p>
+              )}
+
+              <p
+                className={`text-[11px] leading-snug ${
+                  dncpStatus.tipo === 'habilitado_rupe'
+                    ? 'text-emerald-950'
+                    : dncpStatus.tipo === 'no_rupe'
+                      ? 'text-amber-950'
+                      : 'text-red-950'
+                }`}
+              >
+                {dncpStatus.motivo}
+              </p>
+
+              {(dncpStatus.resolucion || dncpStatus.vigencia) && (
+                <div
+                  className={`grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1.5 border-t text-[10px] ${
+                    dncpStatus.tipo === 'habilitado_rupe'
+                      ? 'border-emerald-200/80 text-emerald-900'
+                      : dncpStatus.tipo === 'no_rupe'
+                        ? 'border-amber-200 text-amber-900'
+                        : 'border-red-200/80 text-red-900'
+                  }`}
+                >
+                  {dncpStatus.resolucion && (
+                    <div>
+                      <span className="font-bold uppercase tracking-wider opacity-75 block">Resolución</span>
+                      <span className="font-mono font-bold">{dncpStatus.resolucion}</span>
+                    </div>
+                  )}
+                  {dncpStatus.vigencia && (
+                    <div>
+                      <span className="font-bold uppercase tracking-wider opacity-75 block">Vigencia</span>
+                      <span className="font-mono font-bold">{dncpStatus.vigencia}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        )}
+      </div>
+    );
+  };
 
   const handleConsultarPersonaDnit = async () => {
     if (isDnitBlocked) {
@@ -350,6 +604,9 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
     setEmail('');
     setDomicilio('');
     setOrigenDnitActivo(false);
+    setDncpStatus(null);
+    setDncpFeedback(null);
+    setLoadingDncp(false);
     setErrorMsg('');
   };
 
@@ -369,6 +626,9 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
     setEmail(persona.email || '');
     setDomicilio(persona.domicilio || '');
     setOrigenDnitActivo(persona.origen === 'DNIT');
+    setDncpStatus(null);
+    setDncpFeedback(null);
+    setLoadingDncp(false);
     setErrorMsg('');
     setSuccessMsg('');
     setFeedbackDnit(null);
@@ -840,26 +1100,40 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
           </div>
           <div className="min-w-0">
             <h2 className="text-xl font-semibold text-slate-900 tracking-tight truncate">
-              Directorio de Personas y Expedientes
+              {esSectorPublicoBeta ? 'Gestión de Proveedores y Legajos' : 'Directorio de Personas y Expedientes'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 truncate">
-              Fichero unificado con historial crediticio, resumen de obligaciones y notas.
+              {esSectorPublicoBeta
+                ? 'Registro de proveedores, validación DNIT/DNCP, historial contractual y observaciones UOC.'
+                : 'Fichero unificado con historial crediticio, resumen de obligaciones y notas.'}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <span className="text-xs font-medium text-slate-500 tabular-nums whitespace-nowrap shrink-0">
-            {listaPersonas.length} {listaPersonas.length === 1 ? 'Cliente registrado' : 'Clientes registrados'}
+            {listaPersonas.length}{' '}
+            {esSectorPublicoBeta
+              ? (listaPersonas.length === 1 ? 'Proveedor registrado' : 'Proveedores registrados')
+              : (listaPersonas.length === 1 ? 'Cliente registrado' : 'Clientes registrados')}
           </span>
         </div>
       </div>
 
-      {/* Cartel Reglamentario Notarial */}
+      {/* Cartel Reglamentario */}
       <div className="p-4 bg-white border border-slate-200 rounded-xl flex items-start gap-3 shadow-sm w-full min-w-0">
         <ShieldCheck className="w-5 h-5 text-[#FF3131] shrink-0 mt-0.5" />
         <div className="text-xs text-slate-600 leading-relaxed min-w-0 break-words">
-          <strong className="text-slate-900 block mb-0.5">Aviso Notarial de Resguardo y Validación:</strong>
-          La identificación de comparecientes y representantes legales incorporados en este directorio constituye un borrador de datos preparatorios. Requiere la certificación de identidad, verificación de personería y sello del <strong>Escribano Titular</strong> para poseer validez legal administrativa.
+          {esSectorPublicoBeta ? (
+            <>
+              <strong className="text-slate-900 block mb-0.5">Aviso UOC de Registro y Validación de Proveedores:</strong>
+              La carga de proveedores y representantes legales en este módulo constituye un registro administrativo preparatorio. Verifique la situación tributaria (DNIT) y el estado de habilitación ante la <strong>DNCP</strong> antes de formalizar adjudicaciones o contratos.
+            </>
+          ) : (
+            <>
+              <strong className="text-slate-900 block mb-0.5">Aviso Notarial de Resguardo y Validación:</strong>
+              La identificación de comparecientes y representantes legales incorporados en este directorio constituye un borrador de datos preparatorios. Requiere la certificación de identidad, verificación de personería y sello del <strong>Escribano Titular</strong> para poseer validez legal administrativa.
+            </>
+          )}
         </div>
       </div>
 
@@ -870,10 +1144,18 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
           <div className="border-b border-slate-200 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="min-w-0">
               <h3 className="text-base font-bold text-slate-900 break-words">
-                {editingId ? 'Editar Cliente' : 'Registrar Nuevo Cliente'}
+                {editingId
+                  ? (esSectorPublicoBeta ? 'Editar Proveedor' : 'Editar Cliente')
+                  : (esSectorPublicoBeta ? 'Registrar Nuevo Proveedor' : 'Registrar Nuevo Cliente')}
               </h3>
               <p className="text-xs text-slate-500 break-words">
-                {editingId ? 'Modifique los datos del interviniente y guarde los cambios.' : 'Complete los datos del cliente o consulte el DNIT para autocompletar la información oficial.'}
+                {editingId
+                  ? (esSectorPublicoBeta
+                      ? 'Modifique los datos del proveedor y guarde los cambios.'
+                      : 'Modifique los datos del interviniente y guarde los cambios.')
+                  : (esSectorPublicoBeta
+                      ? 'Complete los datos del proveedor o consulte DNIT / DNCP para validar su información oficial.'
+                      : 'Complete los datos del cliente o consulte el DNIT para autocompletar la información oficial.')}
               </p>
             </div>
             {editingId && (
@@ -987,43 +1269,100 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                 {/* C.I. / R.U.C. con DNIT */}
                 <div className="min-w-0">
                   <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1 tracking-wider w-full min-w-0">
-                    Nro. Documento (CI / RUC) *
+                    {esSectorPublicoBeta ? 'Nro. Documento (R.U.C. / C.I.) *' : 'Nro. Documento (CI / RUC) *'}
                   </label>
-                  <div className="relative w-full min-w-0">
-                    <input
-                      type="text"
-                      value={nroDocumento}
-                      onChange={(e) => setNroDocumento(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleConsultarPersonaDnit();
-                        }
-                      }}
-                      placeholder="Ej. 1.234.567 o 1234567-8"
-                      className="w-full min-w-0 bg-slate-50 border border-slate-200 focus:border-[#FF3131] rounded-xl p-2.5 pr-20 text-xs font-bold text-slate-900 outline-none transition-colors font-mono"
-                    />
-                    <button
-                      type="button"
-                      disabled={loadingDnit}
-                      onClick={() => handleConsultarPersonaDnit()}
-                      className={`absolute right-1.5 top-1.5 px-2.5 py-1 ${
-                        isDnitBlocked 
-                          ? 'bg-slate-400 text-slate-100 hover:bg-slate-500 cursor-pointer' 
-                          : 'bg-blue-600 hover:bg-blue-700 text-white'
-                      } disabled:bg-slate-400 text-white rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors shadow-xs`}
-                      title={isDnitBlocked ? "⚠️ Consulta bloqueada: Requiere un plan activo o periodo de prueba vigente para utilizar la conexión con el DNIT." : "Consultar documento en DNIT"}
-                    >
-                      {loadingDnit ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-white" />
-                      ) : isDnitBlocked ? (
-                        <Lock className="w-3 h-3 text-white/90" />
-                      ) : (
-                        <Search className="w-3 h-3 text-white" />
-                      )}
-                      <span>DNIT</span>
-                    </button>
-                  </div>
+                  {esSectorPublicoBeta ? (
+                    <div className="flex flex-wrap items-center gap-1.5 w-full min-w-0">
+                      <input
+                        type="text"
+                        value={nroDocumento}
+                        onChange={(e) => {
+                          setNroDocumento(e.target.value);
+                          if (dncpStatus) setDncpStatus(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleConsultarPersonaDnit();
+                          }
+                        }}
+                        placeholder="Ej. 1.234.567 o 1234567-8"
+                        className="flex-1 min-w-[130px] bg-slate-50 border border-slate-200 focus:border-[#FF3131] rounded-xl p-2.5 text-xs font-bold text-slate-900 outline-none transition-colors font-mono"
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={loadingDnit}
+                          onClick={() => handleConsultarPersonaDnit()}
+                          className={`px-2.5 py-2 ${
+                            isDnitBlocked 
+                              ? 'bg-slate-400 text-slate-100 hover:bg-slate-500 cursor-pointer' 
+                              : 'bg-blue-600 hover:bg-blue-700 text-white'
+                          } disabled:bg-slate-400 text-white rounded-xl text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors shadow-xs cursor-pointer`}
+                          title={isDnitBlocked ? "⚠️ Consulta bloqueada: Requiere un plan activo o periodo de prueba vigente para utilizar la conexión con el DNIT." : "Consultar documento en DNIT"}
+                        >
+                          {loadingDnit ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-white" />
+                          ) : isDnitBlocked ? (
+                            <Lock className="w-3 h-3 text-white/90" />
+                          ) : (
+                            <Search className="w-3 h-3 text-white" />
+                          )}
+                          <span>DNIT</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loadingDncp}
+                          onClick={() => handleVerificarDncp()}
+                          className="px-2.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-xl text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors shadow-xs cursor-pointer"
+                          title="Verificar habilitación o sanción del proveedor en la DNCP"
+                        >
+                          {loadingDncp ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-white" />
+                          ) : (
+                            <Landmark className="w-3 h-3 text-white" />
+                          )}
+                          <span>Verificar DNCP</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="relative w-full min-w-0">
+                      <input
+                        type="text"
+                        value={nroDocumento}
+                        onChange={(e) => setNroDocumento(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleConsultarPersonaDnit();
+                          }
+                        }}
+                        placeholder="Ej. 1.234.567 o 1234567-8"
+                        className="w-full min-w-0 bg-slate-50 border border-slate-200 focus:border-[#FF3131] rounded-xl p-2.5 pr-20 text-xs font-bold text-slate-900 outline-none transition-colors font-mono"
+                      />
+                      <button
+                        type="button"
+                        disabled={loadingDnit}
+                        onClick={() => handleConsultarPersonaDnit()}
+                        className={`absolute right-1.5 top-1.5 px-2.5 py-1 ${
+                          isDnitBlocked 
+                            ? 'bg-slate-400 text-slate-100 hover:bg-slate-500 cursor-pointer' 
+                            : 'bg-blue-600 hover:bg-blue-700 text-white'
+                        } disabled:bg-slate-400 text-white rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors shadow-xs`}
+                        title={isDnitBlocked ? "⚠️ Consulta bloqueada: Requiere un plan activo o periodo de prueba vigente para utilizar la conexión con el DNIT." : "Consultar documento en DNIT"}
+                      >
+                        {loadingDnit ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-white" />
+                        ) : isDnitBlocked ? (
+                          <Lock className="w-3 h-3 text-white/90" />
+                        ) : (
+                          <Search className="w-3 h-3 text-white" />
+                        )}
+                        <span>DNIT</span>
+                      </button>
+                    </div>
+                  )}
                   {loadingDnit && (
                     <div className="mt-1.5 p-1.5 bg-slate-100 border border-slate-200 rounded-lg flex items-center gap-1.5 text-[11px] font-bold text-slate-800 animate-pulse">
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FF3131]" />
@@ -1039,6 +1378,7 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                       {feedbackDnit}
                     </p>
                   )}
+                  {renderDncpVerificationCard()}
                   <p className="text-[10px] text-slate-500 mt-1">
                     Permite guardar C.I. sin dígito verificador. El DV se añade al consultar DNIT.
                   </p>
@@ -1065,41 +1405,98 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                   <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1 tracking-wider w-full min-w-0">
                     Nro. Documento (R.U.C.) *
                   </label>
-                  <div className="relative w-full min-w-0">
-                    <input
-                      type="text"
-                      value={nroDocumento}
-                      onChange={(e) => setNroDocumento(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleConsultarPersonaDnit();
-                        }
-                      }}
-                      placeholder="Ej. 80012345-6"
-                      className="w-full min-w-0 bg-slate-50 border border-slate-200 focus:border-[#FF3131] rounded-xl p-2.5 pr-20 text-xs font-bold text-slate-900 outline-none transition-colors font-mono"
-                    />
-                    <button
-                      type="button"
-                      disabled={loadingDnit}
-                      onClick={() => handleConsultarPersonaDnit()}
-                      className={`absolute right-1.5 top-1.5 px-2.5 py-1 ${
-                        isDnitBlocked 
-                          ? 'bg-slate-400 text-slate-100 hover:bg-slate-500 cursor-pointer' 
-                          : 'bg-blue-600 hover:bg-blue-700 text-white'
-                      } disabled:bg-slate-400 text-white rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors shadow-xs`}
-                      title={isDnitBlocked ? "⚠️ Consulta bloqueada: Requiere un plan activo o periodo de prueba vigente para utilizar la conexión con el DNIT." : "Consultar RUC en DNIT (Acción voluntaria)"}
-                    >
-                      {loadingDnit ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-white" />
-                      ) : isDnitBlocked ? (
-                        <Lock className="w-3 h-3 text-white/90" />
-                      ) : (
-                        <Search className="w-3 h-3 text-white" />
-                      )}
-                      <span>DNIT</span>
-                    </button>
-                  </div>
+                  {esSectorPublicoBeta ? (
+                    <div className="flex flex-wrap items-center gap-1.5 w-full min-w-0">
+                      <input
+                        type="text"
+                        value={nroDocumento}
+                        onChange={(e) => {
+                          setNroDocumento(e.target.value);
+                          if (dncpStatus) setDncpStatus(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleConsultarPersonaDnit();
+                          }
+                        }}
+                        placeholder="Ej. 80012345-6"
+                        className="flex-1 min-w-[130px] bg-slate-50 border border-slate-200 focus:border-[#FF3131] rounded-xl p-2.5 text-xs font-bold text-slate-900 outline-none transition-colors font-mono"
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={loadingDnit}
+                          onClick={() => handleConsultarPersonaDnit()}
+                          className={`px-2.5 py-2 ${
+                            isDnitBlocked 
+                              ? 'bg-slate-400 text-slate-100 hover:bg-slate-500 cursor-pointer' 
+                              : 'bg-blue-600 hover:bg-blue-700 text-white'
+                          } disabled:bg-slate-400 text-white rounded-xl text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors shadow-xs cursor-pointer`}
+                          title={isDnitBlocked ? "⚠️ Consulta bloqueada: Requiere un plan activo o periodo de prueba vigente para utilizar la conexión con el DNIT." : "Consultar RUC en DNIT (Acción voluntaria)"}
+                        >
+                          {loadingDnit ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-white" />
+                          ) : isDnitBlocked ? (
+                            <Lock className="w-3 h-3 text-white/90" />
+                          ) : (
+                            <Search className="w-3 h-3 text-white" />
+                          )}
+                          <span>DNIT</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loadingDncp}
+                          onClick={() => handleVerificarDncp()}
+                          className="px-2.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-xl text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors shadow-xs cursor-pointer"
+                          title="Verificar habilitación o sanción del proveedor en la DNCP"
+                        >
+                          {loadingDncp ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-white" />
+                          ) : (
+                            <Landmark className="w-3 h-3 text-white" />
+                          )}
+                          <span>Verificar DNCP</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="relative w-full min-w-0">
+                      <input
+                        type="text"
+                        value={nroDocumento}
+                        onChange={(e) => setNroDocumento(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleConsultarPersonaDnit();
+                          }
+                        }}
+                        placeholder="Ej. 80012345-6"
+                        className="w-full min-w-0 bg-slate-50 border border-slate-200 focus:border-[#FF3131] rounded-xl p-2.5 pr-20 text-xs font-bold text-slate-900 outline-none transition-colors font-mono"
+                      />
+                      <button
+                        type="button"
+                        disabled={loadingDnit}
+                        onClick={() => handleConsultarPersonaDnit()}
+                        className={`absolute right-1.5 top-1.5 px-2.5 py-1 ${
+                          isDnitBlocked 
+                            ? 'bg-slate-400 text-slate-100 hover:bg-slate-500 cursor-pointer' 
+                            : 'bg-blue-600 hover:bg-blue-700 text-white'
+                        } disabled:bg-slate-400 text-white rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors shadow-xs`}
+                        title={isDnitBlocked ? "⚠️ Consulta bloqueada: Requiere un plan activo o periodo de prueba vigente para utilizar la conexión con el DNIT." : "Consultar RUC en DNIT (Acción voluntaria)"}
+                      >
+                        {loadingDnit ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-white" />
+                        ) : isDnitBlocked ? (
+                          <Lock className="w-3 h-3 text-white/90" />
+                        ) : (
+                          <Search className="w-3 h-3 text-white" />
+                        )}
+                        <span>DNIT</span>
+                      </button>
+                    </div>
+                  )}
                   {loadingDnit && (
                     <div className="mt-1.5 p-1.5 bg-slate-100 border border-slate-200 rounded-lg flex items-center gap-1.5 text-[11px] font-bold text-slate-800 animate-pulse">
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FF3131]" />
@@ -1115,6 +1512,7 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                       {feedbackDnit}
                     </p>
                   )}
+                  {renderDncpVerificationCard()}
                   <p className="text-[10px] text-slate-500 mt-1">
                     R.U.C. con dígito verificador obtenido automáticamente al consultar DNIT.
                   </p>
@@ -1146,7 +1544,9 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                     </p>
                   ) : (
                     <p className="text-[10px] text-slate-500 leading-normal">
-                      Exigencia notarial: toda persona jurídica compareciente requiere apoderado firmante físico.
+                      {esSectorPublicoBeta
+                        ? 'Para personas jurídicas proveedoras, asigne el representante legal o apoderado firmante.'
+                        : 'Exigencia notarial: toda persona jurídica compareciente requiere apoderado firmante físico.'}
                     </p>
                   )}
                 </div>
@@ -1181,7 +1581,7 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
               </div>
               <div className="min-w-0">
                 <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1 tracking-wider w-full min-w-0">
-                  Domicilio / Dirección Notarial
+                  {esSectorPublicoBeta ? 'Domicilio Fiscal / Comercial' : 'Domicilio / Dirección Notarial'}
                 </label>
                 <input
                   type="text"
@@ -1230,20 +1630,30 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                 ) : (
                   <Plus className="w-4 h-4" />
                 )}
-                <span>{isSubmitting ? 'Guardando...' : editingId ? 'Guardar Cambios' : 'Registrar Persona'}</span>
+                <span>
+                  {isSubmitting
+                    ? 'Guardando...'
+                    : editingId
+                      ? 'Guardar Cambios'
+                      : (esSectorPublicoBeta ? 'Registrar Proveedor' : 'Registrar Persona')}
+                </span>
               </button>
             </div>
           </form>
         </div>
 
-        {/* Directorio Enterprise con Buscador y Filtros (ABAJO - Ancho Completo) */}
+        {/* Directorio Enterprise / Proveedores con Buscador y Filtros (ABAJO - Ancho Completo) */}
         <div className="w-full min-w-0 bg-white p-4 md:p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
             <div className="min-w-0">
               <h3 className="text-base font-bold text-slate-900 break-words">
-                Directorio Enterprise ({listaFiltrada.length})
+                {esSectorPublicoBeta ? 'Directorio de Proveedores' : 'Directorio Enterprise'} ({listaFiltrada.length})
               </h3>
-              <p className="text-[11px] text-slate-500 break-words">Haz clic en cualquier cliente para ver su Expediente 360°</p>
+              <p className="text-[11px] text-slate-500 break-words">
+                {esSectorPublicoBeta
+                  ? 'Haz clic en cualquier proveedor para ver su legajo 360°'
+                  : 'Haz clic en cualquier cliente para ver su Expediente 360°'}
+              </p>
             </div>
             
             {/* Buscador Local Reactivo */}
@@ -1321,7 +1731,7 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                 ) : (
                   <UserCheck className="w-3.5 h-3.5 text-[#FF3131] shrink-0" />
                 )}
-                <span>Sincronizar Firmantes con Fichero</span>
+                <span>{esSectorPublicoBeta ? 'Sincronizar Proveedores' : 'Sincronizar Firmantes con Fichero'}</span>
               </button>
 
               <button
@@ -1406,7 +1816,9 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                 <Users className="w-8 h-8 mx-auto text-slate-300 mb-2" />
                 <p className="font-bold text-sm text-slate-600">No se encontraron registros coincidentes.</p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {searchTerm ? 'Intenta modificar el término de búsqueda o limpiar filtros.' : 'Registra el primer cliente con el formulario.'}
+                  {searchTerm
+                    ? 'Intenta modificar el término de búsqueda o limpiar filtros.'
+                    : (esSectorPublicoBeta ? 'Registra el primer proveedor con el formulario.' : 'Registra el primer cliente con el formulario.')}
                 </p>
               </div>
             ) : (
@@ -1532,7 +1944,7 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
             <table className="w-full text-left border-collapse min-w-[700px]">
               <thead>
                 <tr className="border-b border-slate-200 text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                  <th className="py-3 px-3">Cliente / Interviniente</th>
+                  <th className="py-3 px-3">{esSectorPublicoBeta ? 'Proveedor / Razón Social' : 'Cliente / Interviniente'}</th>
                   <th className="py-3 px-3">Tipo / Documento</th>
                   <th className="py-3 px-3">Contacto</th>
                   <th className="py-3 px-3">Representante Legal</th>
@@ -1547,7 +1959,9 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                       <Users className="w-8 h-8 mx-auto text-slate-300 mb-2" />
                       <p className="font-bold text-sm text-slate-600">No se encontraron registros coincidentes.</p>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        {searchTerm ? 'Intenta modificar el término de búsqueda o limpiar filtros.' : 'Registra el primer cliente con el formulario.'}
+                        {searchTerm
+                          ? 'Intenta modificar el término de búsqueda o limpiar filtros.'
+                          : (esSectorPublicoBeta ? 'Registra el primer proveedor con el formulario.' : 'Registra el primer cliente con el formulario.')}
                       </p>
                     </td>
                   </tr>
@@ -1566,7 +1980,7 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                         key={p.id} 
                         onClick={() => handleAbrirExpediente(p)}
                         className={`hover:bg-slate-100/70 transition-colors cursor-pointer group ${editingId === p.id ? 'bg-red-50/40' : ''}`}
-                        title="Haz clic para abrir el Expediente 360°"
+                        title={esSectorPublicoBeta ? 'Haz clic para abrir el Legajo 360°' : 'Haz clic para abrir el Expediente 360°'}
                       >
                         {/* Nombre / Interviniente */}
                         <td className="py-3 px-3">
@@ -1713,13 +2127,17 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-base md:text-lg font-bold font-serif text-white">Expediente Notarial 360°</h3>
+                    <h3 className="text-base md:text-lg font-bold font-serif text-white">
+                      {esSectorPublicoBeta ? 'Legajo de Proveedor 360°' : 'Expediente Notarial 360°'}
+                    </h3>
                     <span className="px-2 py-0.5 text-[9px] font-black uppercase rounded bg-[#FF3131] text-white shrink-0">
                       Legajo #{clienteExpediente.id.replace('p-', '')}
                     </span>
                   </div>
                   <p className="text-slate-400 text-xs break-words">
-                    Auditoría de obligaciones, contratos notariales y antecedentes
+                    {esSectorPublicoBeta
+                      ? 'Auditoría de antecedentes, contrataciones y observaciones UOC'
+                      : 'Auditoría de obligaciones, contratos notariales y antecedentes'}
                   </p>
                 </div>
               </div>
@@ -1732,10 +2150,10 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                     handleEditPersona(personaAEditar);
                   }}
                   className="px-3 py-1.5 text-xs font-bold rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 flex items-center gap-1.5 transition-colors cursor-pointer"
-                  title="Editar datos del cliente en el formulario"
+                  title={esSectorPublicoBeta ? 'Editar datos del proveedor en el formulario' : 'Editar datos del cliente en el formulario'}
                 >
                   <Edit3 className="w-3.5 h-3.5 text-[#FF3131]" />
-                  <span>Editar Cliente</span>
+                  <span>{esSectorPublicoBeta ? 'Editar Proveedor' : 'Editar Cliente'}</span>
                 </button>
                 <button
                   type="button"
@@ -1966,7 +2384,7 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     <FileText className="w-4 h-4 text-slate-700 shrink-0" />
                     <h4 className="text-xs font-black uppercase text-slate-800 tracking-wider break-words">
-                      Notas Notariales & Observaciones del Titular
+                      {esSectorPublicoBeta ? 'Notas y Observaciones UOC' : 'Notas Notariales & Observaciones del Titular'}
                     </h4>
                   </div>
                   <span className="text-[10px] text-slate-400">
@@ -1978,7 +2396,11 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                   rows={3}
                   value={notasNotarialesTexto}
                   onChange={(e) => setNotasNotarialesTexto(e.target.value)}
-                  placeholder="Registra antecedentes notariales, cumplimiento de obligaciones, poderes presentados o cualquier observación relevante para la Escribanía..."
+                  placeholder={
+                    esSectorPublicoBeta
+                      ? 'Registra antecedentes del proveedor, observaciones de UOC, resoluciones o notas de seguimiento...'
+                      : 'Registra antecedentes notariales, cumplimiento de obligaciones, poderes presentados o cualquier observación relevante para la Escribanía...'
+                  }
                   className="w-full bg-slate-50 border border-slate-200 focus:border-[#FF3131] rounded-xl p-3 text-xs text-slate-900 outline-none resize-none transition-colors"
                 />
 
@@ -1990,7 +2412,9 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
                     </span>
                   ) : (
                     <span className="text-[11px] text-slate-400">
-                      Estas observaciones son estrictamente de uso interno para la Notaría.
+                      {esSectorPublicoBeta
+                        ? 'Estas observaciones son de uso interno de la UOC.'
+                        : 'Estas observaciones son estrictamente de uso interno para la Notaría.'}
                     </span>
                   )}
                   <button
@@ -2009,14 +2433,14 @@ export const PersonasTab: React.FC<PersonasTabProps> = ({
             {/* Footer del Modal */}
             <div className="p-4 bg-white border-t border-slate-200 flex items-center justify-between shrink-0">
               <span className="text-xs text-slate-500 font-semibold hidden sm:inline">
-                Expediente vinculado a {clienteExpediente.nombre}
+                {esSectorPublicoBeta ? 'Legajo vinculado a' : 'Expediente vinculado a'} {clienteExpediente.nombre}
               </span>
               <button
                 type="button"
                 onClick={() => setClienteExpediente(null)}
                 className="w-full sm:w-auto px-6 py-2.5 bg-[#FF3131] hover:bg-red-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-sm text-center"
               >
-                Cerrar Expediente
+                {esSectorPublicoBeta ? 'Cerrar Legajo' : 'Cerrar Expediente'}
               </button>
             </div>
 

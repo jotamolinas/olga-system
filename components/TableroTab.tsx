@@ -445,7 +445,9 @@ export const TableroTab: React.FC<TableroTabProps> = ({
 }) => {
   const { workspaceId: hookWorkspaceId } = useWorkspace(auth?.currentUser, userData);
   const activeWorkspaceId = workspaceId || hookWorkspaceId;
-  const esAbogado = String(userData?.tipoPerfil || '').toLowerCase() === 'abogado';
+  const tipoPerfilNorm = String(userData?.tipoPerfil || (userData as any)?.tipodeperfil || '').trim().toLowerCase();
+  const esAbogado = tipoPerfilNorm === 'abogado';
+  const esMinisterioPublico = tipoPerfilNorm === 'ministerio_publico';
 
   const isWhatsAppEnabled =
     typeof canUseWhatsApp === 'boolean'
@@ -710,6 +712,35 @@ export const TableroTab: React.FC<TableroTabProps> = ({
 
     return { totalPagares, pagaresAnulados, personasActivas, totalValorNotariado };
   }, [pagares, effectivePersonas]);
+
+  const { escritosUltimos30Dias, fiscalChartData } = useMemo(() => {
+    const thirtyDaysAgoMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const palette = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#0891b2', '#64748b'];
+    const counts = new Map<string, number>();
+    let recentCount = 0;
+
+    escritos.forEach((docItem: any) => {
+      const ts = docItem.createdAt
+        ? new Date(docItem.createdAt).getTime()
+        : (docItem.fechaCreacion?.toMillis?.() || 0);
+      if (!ts || ts >= thirtyDaysAgoMs) {
+        recentCount++;
+        const cat = String(docItem.categoria || docItem.tipo || 'Actuación Fiscal').trim() || 'Actuación Fiscal';
+        counts.set(cat, (counts.get(cat) || 0) + 1);
+      }
+    });
+
+    const data = Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([name, value], idx) => ({
+        name,
+        value,
+        color: palette[idx % palette.length],
+      }));
+
+    return { escritosUltimos30Dias: recentCount, fiscalChartData: data };
+  }, [escritos]);
 
   const pagareAlertItems = useMemo(() => {
     const items: Array<{
@@ -1314,7 +1345,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
       <div className="bg-white dark:bg-[#121824]/90 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <div className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg p-2 shrink-0">
-            {esAbogado ? <Briefcase className="w-5 h-5" /> : <Activity className="w-5 h-5" />}
+            {esAbogado ? <Briefcase className="w-5 h-5" /> : esMinisterioPublico ? <Scale className="w-5 h-5" /> : <Activity className="w-5 h-5" />}
           </div>
           <div className="min-w-0">
             <h2 className="text-xl font-semibold text-slate-900 dark:text-white tracking-tight truncate">
@@ -1323,7 +1354,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
               {(() => {
                 const rawName = String(
-                  (esAbogado ? (userData?.razonSocial || userData?.nombre) : config?.escribania?.nombre) ||
+                  (esAbogado || esMinisterioPublico ? (userData?.razonSocial || userData?.nombre) : config?.escribania?.nombre) ||
                   workspaceName ||
                   userData?.razonSocial ||
                   userData?.nombreInstitucion ||
@@ -1334,11 +1365,17 @@ export const TableroTab: React.FC<TableroTabProps> = ({
                   rawName !== 'Mi Escribanía' &&
                   rawName !== 'Escribanía Titular' &&
                   rawName !== 'Estudio Jurídico' &&
+                  rawName !== 'Ministerio Público' &&
                   rawName !== '.';
                 if (esAbogado) {
                   return hasRealName
                     ? `Estudio Jurídico · Panel Legal de ${rawName}`
                     : 'Estudio Jurídico · Panel Legal';
+                }
+                if (esMinisterioPublico) {
+                  return hasRealName
+                    ? `Ministerio Público · Panel Fiscal de ${rawName}`
+                    : 'Ministerio Público · Panel Fiscal';
                 }
                 return hasRealName
                   ? `Resumen de actividad y volumen notarial de ${rawName}`
@@ -1365,6 +1402,27 @@ export const TableroTab: React.FC<TableroTabProps> = ({
             >
               <Briefcase className="w-3.5 h-3.5" />
               <span>Ir a Expedientes</span>
+            </button>
+          </div>
+        )}
+
+        {esMinisterioPublico && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('personas')}
+              className="h-9 px-3.5 text-xs font-medium rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Users className="w-3.5 h-3.5 text-slate-600" />
+              <span>Intervinientes</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('escritos')}
+              className="h-9 px-3.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Gestión de Escritos</span>
             </button>
           </div>
         )}
@@ -2020,6 +2078,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
       ) : (
         <>
       {/* CENTRO DE NOTIFICACIONES COMPACTO */}
+      {(!esMinisterioPublico || isWhatsAppEnabled) && (
       <section
         className={`rounded-2xl border p-4 transition-all ${
           esPlanFull
@@ -2037,7 +2096,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
             </h3>
           </div>
 
-          {pagareAlertItems.length > 0 && (
+          {!esMinisterioPublico && pagareAlertItems.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
               {pagaresVencidos.length > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800">
@@ -2053,8 +2112,9 @@ export const TableroTab: React.FC<TableroTabProps> = ({
           )}
         </div>
 
-        <div className={`grid grid-cols-1 ${isWhatsAppEnabled ? 'lg:grid-cols-2' : ''} gap-3`}>
-          {/* Alertas de Pagarés */}
+        <div className={`grid grid-cols-1 ${!esMinisterioPublico && isWhatsAppEnabled ? 'lg:grid-cols-2' : ''} gap-3`}>
+          {/* Alertas de Pagarés (oculto para Ministerio Público) */}
+          {!esMinisterioPublico && (
           <div className="rounded-xl border border-slate-100 dark:border-slate-800/80 bg-slate-50/70 dark:bg-[#0B0F17]/60 p-3 flex flex-col justify-center">
             {pagareAlertItems.length === 0 ? (
               <div className="flex items-center justify-between gap-3">
@@ -2174,6 +2234,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Notificaciones de WhatsApp (solo si canUseWhatsApp === true) */}
           {isWhatsAppEnabled && (
@@ -2254,7 +2315,139 @@ export const TableroTab: React.FC<TableroTabProps> = ({
           )}
         </div>
       </section>
+      )}
 
+      {esMinisterioPublico ? (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {/* TARJETA 1 MP: Intervinientes / Personas */}
+            <div className={`group relative rounded-[2rem] p-6 flex flex-col gap-4 overflow-hidden transition-all duration-300 hover:shadow-lg hover:-translate-y-1 ${esPlanFull ? 'bg-[#F4F4F0]/80 dark:bg-[#12141C]/80 backdrop-blur-xl border border-amber-200/40 dark:border-amber-500/30 shadow-[0_8px_32px_0_rgba(0,0,0,0.06)]' : 'bg-white border border-slate-100 shadow-sm'}`}>
+              <div className="w-12 h-12 bg-emerald-50 text-emerald-500 rounded-2xl flex items-center justify-center shadow-inner transition-transform duration-300 group-hover:scale-110 group-hover:bg-emerald-500 group-hover:text-white">
+                <Users className="w-6 h-6" />
+              </div>
+              <div>
+                <p className="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">
+                  Intervinientes / Personas
+                </p>
+                <p className="text-3xl font-black text-slate-800"><CountUp end={personasActivas} /></p>
+              </div>
+              <div className="absolute inset-0 bg-slate-900/5 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
+                <button onClick={() => setActiveOverlay('personas')} className="bg-white text-slate-900 border border-slate-200 shadow-xl px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 translate-y-4 group-hover:translate-y-0 transition-transform duration-300 hover:bg-slate-50 cursor-pointer">
+                  Ver Detalles <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+
+            {/* TARJETA 2 MP: Escritos y Dictámenes */}
+            <div className={`group relative rounded-[2rem] p-6 flex flex-col gap-4 overflow-hidden transition-all duration-300 hover:shadow-lg hover:-translate-y-1 ${esPlanFull ? 'bg-[#F4F4F0]/80 dark:bg-[#12141C]/80 backdrop-blur-xl border border-amber-200/40 dark:border-amber-500/30 shadow-[0_8px_32px_0_rgba(0,0,0,0.06)]' : 'bg-white border border-slate-100 shadow-sm'}`}>
+              <div className="w-12 h-12 bg-blue-50 text-blue-500 rounded-2xl flex items-center justify-center shadow-inner transition-transform duration-300 group-hover:scale-110 group-hover:bg-blue-500 group-hover:text-white">
+                <FileText className="w-6 h-6" />
+              </div>
+              <div>
+                <p className="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">
+                  Escritos y Dictámenes
+                </p>
+                <p className="text-3xl font-black text-slate-800"><CountUp end={escritos.length} /></p>
+              </div>
+              <div className="absolute inset-0 bg-slate-900/5 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
+                <button onClick={() => setActiveOverlay('escritos')} className="bg-white text-slate-900 border border-slate-200 shadow-xl px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 translate-y-4 group-hover:translate-y-0 transition-transform duration-300 hover:bg-slate-50 cursor-pointer">
+                  Ver Detalles <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+
+            {/* TARJETA 3 MP: Actuaciones Recientes (30 días) */}
+            <div className={`group relative rounded-[2rem] p-6 flex flex-col gap-4 overflow-hidden transition-all duration-300 hover:shadow-lg hover:-translate-y-1 ${esPlanFull ? 'bg-[#F4F4F0]/80 dark:bg-[#12141C]/80 backdrop-blur-xl border border-amber-200/40 dark:border-amber-500/30 shadow-[0_8px_32px_0_rgba(0,0,0,0.06)]' : 'bg-white border border-slate-100 shadow-sm'}`}>
+              <div className="w-12 h-12 bg-indigo-50 text-indigo-500 rounded-2xl flex items-center justify-center shadow-inner transition-transform duration-300 group-hover:scale-110 group-hover:bg-indigo-500 group-hover:text-white">
+                <Scale className="w-6 h-6" />
+              </div>
+              <div>
+                <p className="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">
+                  Actuaciones Fiscales (30 días)
+                </p>
+                <p className="text-3xl font-black text-slate-800">
+                  <CountUp end={escritosUltimos30Dias} />
+                </p>
+              </div>
+              <div className="absolute inset-0 bg-slate-900/5 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
+                <button onClick={() => onNavigateTab?.('escritos')} className="bg-white text-slate-900 border border-slate-200 shadow-xl px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 translate-y-4 group-hover:translate-y-0 transition-transform duration-300 hover:bg-slate-50 cursor-pointer">
+                  Ir a Escritos <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Resumen de Gestión Fiscal (30 días) */}
+          <div className={`rounded-[2.5rem] p-6 md:p-8 flex flex-col md:flex-row gap-8 ${esPlanFull ? 'bg-[#F4F4F0]/80 dark:bg-[#12141C]/80 backdrop-blur-xl border border-amber-200/40 dark:border-amber-500/30 shadow-[0_8px_32px_0_rgba(0,0,0,0.06)]' : 'bg-white border border-slate-100 shadow-sm'}`}>
+            <div className="flex flex-col flex-1 gap-2">
+              <div className="flex items-center gap-3 mb-2">
+                <div className="w-10 h-10 bg-indigo-50 text-indigo-600 rounded-xl flex items-center justify-center">
+                  <PieChartIcon className="w-5 h-5" />
+                </div>
+                <h3 className="text-xl font-extrabold text-slate-800 tracking-tight">Gestión Fiscal / Expedientes</h3>
+              </div>
+              <p className="text-slate-500 text-sm leading-relaxed max-w-md">
+                Distribución de escritos, dictámenes y actuaciones fiscales registradas en los últimos 30 días según su categoría.
+              </p>
+
+              {fiscalChartData.length > 0 ? (
+                <div className="mt-4 flex flex-col gap-3">
+                  {fiscalChartData.map(entry => (
+                    <div key={entry.name} className="flex items-center gap-3">
+                      <div className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: entry.color }} />
+                      <span className="text-sm font-bold text-slate-700 flex-1 truncate">{entry.name}</span>
+                      <span className="text-sm font-black text-slate-900">{entry.value}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="mt-4 flex flex-wrap items-center gap-3">
+                  <span className="text-xs font-semibold text-slate-400">
+                    Aún no hay actuaciones fiscales registradas en los últimos 30 días.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab?.('escritos')}
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <span>Redactar Escrito</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {fiscalChartData.length > 0 && (
+              <div className="flex-1 h-[300px] w-full box-border min-w-[300px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={fiscalChartData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={60}
+                      outerRadius={100}
+                      paddingAngle={5}
+                      dataKey="value"
+                      stroke="none"
+                    >
+                      {fiscalChartData.map((entry, index) => (
+                        <Cell key={`fiscal-cell-${index}`} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)' }}
+                      itemStyle={{ color: '#0f172a', fontWeight: 'bold' }}
+                    />
+                    <Legend verticalAlign="bottom" height={36} iconType="circle" />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         
         {/* TARJETA 1: Pagarés */}
@@ -2383,6 +2576,8 @@ export const TableroTab: React.FC<TableroTabProps> = ({
           </ResponsiveContainer>
         </div>
       </div>
+        </>
+      )}
 
       
       {/* Últimos Registros */}
@@ -2645,7 +2840,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
         );
       })()}
 
-      {activeOverlay === 'pagares' && (
+      {!esMinisterioPublico && activeOverlay === 'pagares' && (
         <OverlayDetails 
           title="Listado de Pagarés"
           icon={<FileText className="w-6 h-6" />}
@@ -2661,7 +2856,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
 
       {activeOverlay === 'personas' && (
         <OverlayDetails 
-          title="Personas Registradas"
+          title={esMinisterioPublico ? 'Intervinientes y Personas Registradas' : 'Personas Registradas'}
           icon={<Users className="w-6 h-6" />}
           onClose={() => setActiveOverlay(null)}
           items={effectivePersonas}
@@ -2675,7 +2870,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
 
       {activeOverlay === 'escritos' && (
         <OverlayDetails 
-          title="Escritos Guardados"
+          title={esMinisterioPublico ? 'Escritos y Actuaciones Fiscales' : 'Escritos Guardados'}
           icon={<Clock className="w-6 h-6" />}
           onClose={() => setActiveOverlay(null)}
           items={escritos}
@@ -2683,7 +2878,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
           onOpenDocument={onOpenDocument}
         />
       )}
-      {activeOverlay === 'valor' && (
+      {!esMinisterioPublico && activeOverlay === 'valor' && (
         <OverlayDetails 
           title="Pagarés por Valor Notariado"
           icon={<DollarSign className="w-6 h-6" />}
@@ -2696,7 +2891,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
           }}
         />
       )}
-      {activeOverlay === 'vencidos' && (
+      {!esMinisterioPublico && activeOverlay === 'vencidos' && (
         <OverlayDetails 
           title="Pagarés Vencidos"
           icon={<AlertTriangle className="w-6 h-6 text-red-500" />}
@@ -2709,7 +2904,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
           }}
         />
       )}
-      {activeOverlay === 'vencimientos' && (
+      {!esMinisterioPublico && activeOverlay === 'vencimientos' && (
         <OverlayDetails 
           title="Próximos Vencimientos (7 días)"
           icon={<AlertTriangle className="w-6 h-6 text-amber-500" />}
@@ -2723,7 +2918,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
         />
       )}
 
-      {isPagareEditorOpen && (
+      {!esMinisterioPublico && isPagareEditorOpen && (
         <div className="fixed inset-0 z-[60] bg-slate-900/40 backdrop-blur-sm animate-fade-in flex flex-col">
           <div className="flex-1 bg-slate-50 overflow-y-auto">
             <div className="max-w-7xl mx-auto p-4 md:p-8">
@@ -2761,7 +2956,9 @@ export const TableroTab: React.FC<TableroTabProps> = ({
           <div className="flex-1 bg-slate-50 overflow-y-auto">
             <div className="max-w-7xl mx-auto p-4 md:p-8">
               <div className="flex items-center justify-between mb-4">
-                <h2 className="text-xl font-bold font-serif text-slate-800">Fichero de Personas</h2>
+                <h2 className="text-xl font-bold font-serif text-slate-800">
+                  {esMinisterioPublico ? 'Fichero de Intervinientes y Personas' : 'Fichero de Personas'}
+                </h2>
                 <button 
                   onClick={() => { setIsPersonasEditorOpen(false); setEditingPersonaId(null); }}
                   className="p-2 bg-white rounded-xl shadow-sm text-slate-500 hover:text-slate-800 border border-slate-200"
@@ -2783,7 +2980,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
         </div>
       )}
 
-      {isWhatsAppEnabled && pagareForWhatsApp && (() => {
+      {!esMinisterioPublico && isWhatsAppEnabled && pagareForWhatsApp && (() => {
         const acreedorPersona = effectivePersonas.find((p) => p.id === pagareForWhatsApp.acreedor_id);
         const normDoc = (v?: string) => String(v || '').replace(/[^0-9a-zA-Z]/g, '').toLowerCase();
         const deudorDocNorm = normDoc(pagareForWhatsApp.deudor_documento_raw);

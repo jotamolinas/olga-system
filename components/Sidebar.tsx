@@ -149,22 +149,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return () => window.removeEventListener('olga_navigate_tab', handleNavigateTab);
   }, [setActiveTab, setIsMobileMenuOpen]);
 
-  const tipoPerfilNorm = String(userProfile?.tipoPerfil || userData?.tipoPerfil || '').trim().toLowerCase();
+  const tipoPerfilNorm = String(
+    userProfile?.tipoPerfil ||
+    userProfile?.tipodeperfil ||
+    userData?.tipoPerfil ||
+    userData?.tipodeperfil ||
+    ''
+  ).trim().toLowerCase();
   const esAbogado = tipoPerfilNorm === 'abogado';
   const esPlayero = tipoPerfilNorm === 'playero';
   const esInmobiliario = tipoPerfilNorm === 'inmobiliario';
   const esContador = tipoPerfilNorm === 'contador';
   const esSectorPublicoBeta = tipoPerfilNorm === 'sector_publico_beta';
+  const esMinisterioPublico = tipoPerfilNorm === 'ministerio_publico';
   const esRubroComercial = esPlayero || esInmobiliario || esContador;
 
   const resolvedWorkspaceDisplay =
-    workspaceName && (!(esAbogado || esRubroComercial || esSectorPublicoBeta) || workspaceName !== 'Mi Escribanía')
+    workspaceName && (!(esAbogado || esRubroComercial || esSectorPublicoBeta || esMinisterioPublico) || workspaceName !== 'Mi Escribanía')
       ? workspaceName
       : '';
 
   // Nombre visible del usuario, escribanía, estudio o comercio
   const displayName = isOperador
-    ? (currentUser?.displayName || currentUser?.email || 'Operador Notarial')
+    ? (currentUser?.displayName || currentUser?.email || (esMinisterioPublico ? 'Operador Fiscal' : 'Operador Notarial'))
     : (
         userProfile?.razonSocial ||
         userData?.razonSocial ||
@@ -177,15 +184,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
         currentUser?.phoneNumber ||
         (esAbogado
           ? 'Estudio Jurídico'
-          : esSectorPublicoBeta
-            ? 'Unidad Operativa de Contratación (UOC)'
-            : esPlayero
-              ? 'Playa de Vehículos'
-              : esInmobiliario
-                ? 'Inmobiliaria'
-                : esContador
-                  ? 'Estudio Contable'
-                  : 'Escribanía Titular')
+          : esMinisterioPublico
+            ? 'Ministerio Público'
+            : esSectorPublicoBeta
+              ? 'Unidad Operativa de Contratación (UOC)'
+              : esPlayero
+                ? 'Playa de Vehículos'
+                : esInmobiliario
+                  ? 'Inmobiliaria'
+                  : esContador
+                    ? 'Estudio Contable'
+                    : 'Escribanía Titular')
       );
 
   const rucSidebar = String(
@@ -198,18 +207,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       : 'Estudio Contable';
 
   const sublineText = isOperador
-    ? (workspaceName ? `${esAbogado ? 'Estudio' : esRubroComercial ? 'Equipo' : 'Escribanía'} ${workspaceName}` : 'Operador Notarial')
-    : esSectorPublicoBeta
-      ? (role === 'admin' ? 'Administrador' : 'Sector Público (Beta) • Gestión UOC')
-      : esAbogado
-        ? (role === 'admin' ? 'Administrador' : 'Estudio Jurídico • Panel Legal')
-        : esRubroComercial
-          ? (role === 'admin'
-              ? 'Administrador'
-              : rucSidebar
-                ? `RUC: ${rucSidebar}`
-                : rubroSidebarFallback)
-          : (customBranding?.registroNotarial || (role === 'admin' ? 'Administrador' : `Reg. Nº ${config?.escribania?.nro_registro || 'Titular'}`));
+    ? (workspaceName ? `${esMinisterioPublico ? 'Fiscalía' : esAbogado ? 'Estudio' : esRubroComercial ? 'Equipo' : 'Escribanía'} ${workspaceName}` : (esMinisterioPublico ? 'Operador Fiscal' : 'Operador Notarial'))
+    : esMinisterioPublico
+      ? (role === 'admin' ? 'Administrador' : 'Gestión Fiscal / Expedientes')
+      : esSectorPublicoBeta
+        ? (role === 'admin' ? 'Administrador' : 'Sector Público (Beta) • Gestión UOC')
+        : esAbogado
+          ? (role === 'admin' ? 'Administrador' : 'Estudio Jurídico • Panel Legal')
+          : esRubroComercial
+            ? (role === 'admin'
+                ? 'Administrador'
+                : rucSidebar
+                  ? `RUC: ${rucSidebar}`
+                  : rubroSidebarFallback)
+            : (customBranding?.registroNotarial || (role === 'admin' ? 'Administrador' : `Reg. Nº ${config?.escribania?.nro_registro || 'Titular'}`));
 
   // Insignia dinámica de plan
   const planRaw = userProfile?.planActual || userProfile?.plan || userData?.planActual || userData?.plan || (config as any)?.tipoPlan || activePlan || 'basico';
@@ -346,12 +357,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'tablero', label: 'Dashboard', icon: Activity },
         ...(esAbogado ? [{ id: 'expedientes', label: 'Expedientes', icon: Briefcase }] : []),
         ...(esPlayero ? [{ id: 'cotizador', label: 'Cotizador / Financiación', icon: Calculator }] : []),
-        { id: 'pagares', label: 'Gestión de Pagarés', icon: Banknote },
-        { id: 'personas', label: esAbogado ? 'Clientes / Partes' : 'Fichero Personas', icon: Users },
+        ...(!esMinisterioPublico ? [{ id: 'pagares', label: 'Gestión de Pagarés', icon: Banknote }] : []),
+        {
+          id: 'personas',
+          label: esAbogado
+            ? 'Clientes / Partes'
+            : esMinisterioPublico
+              ? 'Intervinientes / Personas'
+              : 'Fichero Personas',
+          icon: Users,
+        },
         { id: 'escritos', label: 'Gestión de Escritos', icon: FileText },
         // Lienzo Notarial (solo Escribanía) y Presupuesto: Controlados por permisos modulares (o herencia del plan)
-        ...(!esAbogado && canUseLienzo ? [{ id: 'lienzo', label: 'Lienzo Notarial', icon: Stamp }] : []),
-        ...(canUsePresupuesto ? [{ id: 'facturacion', label: 'Presupuesto', icon: CreditCard }] : []),
+        ...(!esAbogado && !esMinisterioPublico && canUseLienzo ? [{ id: 'lienzo', label: 'Lienzo Notarial', icon: Stamp }] : []),
+        ...(!esMinisterioPublico && canUsePresupuesto ? [{ id: 'facturacion', label: 'Presupuesto', icon: CreditCard }] : []),
         // Asistente IA / El Oráculo
         {
           id: 'chat',
@@ -368,14 +387,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: LifeBuoy,
           customRenderLabel: () => role === 'admin' ? 'Buzón de Consultas' : 'Soporte'
         },
-        // Configuración de Escribanía / Estudio / Cuenta
+        // Configuración de Escribanía / Estudio / Fiscalía / Cuenta
         {
           id: 'cuenta',
           label: esAbogado
             ? 'Configuración Estudio'
-            : esRubroComercial
-              ? 'Configuración'
-              : 'Configuración Escribanía',
+            : esMinisterioPublico
+              ? 'Configuración Fiscalía'
+              : esRubroComercial
+                ? 'Configuración'
+                : 'Configuración Escribanía',
           icon: Sliders
         },
         // Opciones administrativas

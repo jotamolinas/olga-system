@@ -6,8 +6,8 @@ import { useTrialStatus } from '../hooks/useTrialStatus';
 import { 
   FileText, FilePlus, Loader2, Calendar, Trash2, Settings, MoreVertical, 
   Copy, FolderInput, X, Check, Edit3, Plus, Printer, Save, 
-  RotateCcw, Eye, Search, AlertCircle, FileCheck, Sparkles, 
-  Paperclip, Send, CheckCheck,
+  RotateCcw, Eye, Search, AlertCircle, AlertTriangle, CheckCircle2, Clock, FileCheck, Sparkles, 
+  Landmark, Paperclip, Send, ShieldAlert, ShieldCheck, CheckCheck,
   Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, AlignJustify, List, ListOrdered,
   HelpCircle, ArrowRight, ArrowLeft, Clipboard, Upload, MessageCircle, Download, Minus
 } from 'lucide-react';
@@ -22,6 +22,12 @@ import { EditorNotarialOficial } from './EditorNotarialOficial';
 import { WhatsAppSendModal } from './WhatsAppSendModal';
 import { generateDocumentPdfBase64, buildWhatsAppDocumentMessage } from '../services/pdfExport';
 import { wrapSignatureBlocksForPrint } from './DocumentoModal';
+import {
+  applyUocAuditOverlayToPdf,
+  buildUocAuditMetadata,
+  buildUocLegalSignatureHtml,
+  resolveUocUsuarioEmisor,
+} from '../services/uocAuditPdf';
 
 const EDITOR_FONT_FAMILIES = [
   'Times New Roman',
@@ -2217,8 +2223,9 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
     isOpen: boolean;
     documentTitle: string;
     defaultMessage: string;
-    fileBase64: string;
-    fileName: string;
+    defaultPhone?: string;
+    fileBase64?: string;
+    fileName?: string;
   } | null>(null);
 
   const [pdfLogoDataUrl, setPdfLogoDataUrl] = useState<string | undefined>(undefined);
@@ -2272,17 +2279,25 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
   }, [rawLogoInstitucional]);
 
   const tipoPerfilEscNorm = String(
-    workspaceData?.tipoPerfil || activeUserData?.tipoPerfil || userProfile?.tipoPerfil || ''
+    workspaceData?.tipoPerfil ||
+      (workspaceData as any)?.tipodeperfil ||
+      activeUserData?.tipoPerfil ||
+      (activeUserData as any)?.tipodeperfil ||
+      userProfile?.tipoPerfil ||
+      (userProfile as any)?.tipodeperfil ||
+      ''
   )
     .trim()
     .toLowerCase();
   const esAbogadoEsc = tipoPerfilEscNorm === 'abogado';
   const esPlayeroEsc = tipoPerfilEscNorm === 'playero';
   const esSectorPublicoBeta = tipoPerfilEscNorm === 'sector_publico_beta';
+  const esMinisterioPublicoEsc = tipoPerfilEscNorm === 'ministerio_publico';
   const esRubroNoNotarialEsc =
     esAbogadoEsc ||
     esPlayeroEsc ||
     esSectorPublicoBeta ||
+    esMinisterioPublicoEsc ||
     tipoPerfilEscNorm === 'inmobiliario' ||
     tipoPerfilEscNorm === 'contador';
 
@@ -2319,6 +2334,18 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
         activeUserData?.nombre,
         userProfile?.nombre
       )
+    : esMinisterioPublicoEsc
+      ? (pickRealEscHeader(
+          workspaceData?.razonSocial,
+          workspaceData?.nombreInstitucion,
+          activeUserData?.razonSocial,
+          activeUserData?.nombreInstitucion,
+          userProfile?.razonSocial,
+          userProfile?.nombreInstitucion,
+          workspaceData?.nombre,
+          activeUserData?.nombre,
+          userProfile?.nombre
+        ) || 'Ministerio Público')
     : esSectorPublicoBeta
       ? (pickRealEscHeader(
           workspaceData?.razonSocial,
@@ -2511,6 +2538,699 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
     telefonoEscHeader,
   ]);
 
+  // =========================================================================
+  // SEMÁFORO PRE-PAGO ANTI-RECHAZO (CONTROL UOC) - SOLO SECTOR PÚBLICO
+  // =========================================================================
+  type UocDncpPrePagoResult = {
+    tipo: 'habilitado_rupe' | 'no_rupe' | 'inhabilitado' | 'pendiente';
+    estadoTexto: string;
+    rucConsultado: string;
+    motivo: string;
+    resolucion?: string;
+    vigencia?: string;
+    razonSocial?: string;
+  };
+
+  const [uocPrePagoRuc, setUocPrePagoRuc] = useState<string>('');
+  const [uocLoadingDncp, setUocLoadingDncp] = useState<boolean>(false);
+  const [uocDncpFeedback, setUocDncpFeedback] = useState<string | null>(null);
+  const [uocDncpStatus, setUocDncpStatus] = useState<UocDncpPrePagoResult | null>(null);
+
+  const [uocSifenVerificada, setUocSifenVerificada] = useState<boolean>(false);
+  const [uocFacturaNumero, setUocFacturaNumero] = useState<string>('');
+
+  const [uocCctMarcado, setUocCctMarcado] = useState<boolean>(false);
+  const [uocCctVencimiento, setUocCctVencimiento] = useState<string>('');
+
+  const [uocIpsRepseActaVerificada, setUocIpsRepseActaVerificada] = useState<boolean>(false);
+  const [uocSemaforoEditorCollapsed, setUocSemaforoEditorCollapsed] = useState<boolean>(false);
+  const [uocWaReclamoModal, setUocWaReclamoModal] = useState<{
+    message: string;
+    phone: string;
+    copied: boolean;
+  } | null>(null);
+
+  const handleValidarDncpPrePago = async () => {
+    const rucRaw = uocPrePagoRuc.trim();
+    if (!rucRaw || rucRaw.length < 3) {
+      setUocDncpFeedback('Ingresá un RUC válido para validar el proveedor en la DNCP.');
+      return;
+    }
+    setUocLoadingDncp(true);
+    setUocDncpFeedback(null);
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch(
+        `https://olga-dncp-api-933976114072.us-central1.run.app/api/dncp/proveedor?ruc=${encodeURIComponent(rucRaw)}`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        }
+      );
+
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.ok || !contentType.includes('application/json')) {
+        setUocDncpStatus({
+          tipo: 'pendiente',
+          estadoTexto: 'Pendiente de conexión con API DNCP',
+          rucConsultado: rucRaw,
+          motivo: 'No se pudo obtener respuesta de la API DNCP en este momento.',
+        });
+        return;
+      }
+
+      const data = await response.json();
+      if (!data || typeof data !== 'object' || (data.error && typeof data.habilitado !== 'boolean')) {
+        setUocDncpStatus({
+          tipo: 'pendiente',
+          estadoTexto: 'Pendiente de conexión con API DNCP',
+          rucConsultado: rucRaw,
+          motivo: 'No se pudo obtener respuesta de la API DNCP en este momento.',
+        });
+        return;
+      }
+
+      let tipo: UocDncpPrePagoResult['tipo'] = 'habilitado_rupe';
+      let defaultEstadoTexto = 'Inscripto y Habilitado en RUPE';
+      let defaultMotivo = 'Proveedor inscripto en el RUPE y habilitado para contratar sin sanciones vigentes.';
+
+      if (data.habilitado === false) {
+        tipo = 'inhabilitado';
+        defaultEstadoTexto = 'Inhabilitado / Sancionado';
+        defaultMotivo = 'Proveedor con sanción o inhabilitación vigente en la DNCP.';
+      } else if (data.habilitado === true && data.inscriptoRupe === false) {
+        tipo = 'no_rupe';
+        defaultEstadoTexto = 'No inscripto en RUPE - Sin sanciones';
+        defaultMotivo = 'No registra sanciones, pero no figura inscripto en el RUPE.';
+      } else if (data.habilitado === true && data.inscriptoRupe === true) {
+        tipo = 'habilitado_rupe';
+        defaultEstadoTexto = 'Inscripto y Habilitado en RUPE';
+      } else {
+        const esInhabilitadoFallback = /INHABILITAD|SANCIONAD|SUSPENDID|BLOQUEAD/.test(
+          String(data.estado || '').toUpperCase()
+        );
+        tipo = esInhabilitadoFallback ? 'inhabilitado' : 'habilitado_rupe';
+        defaultEstadoTexto = esInhabilitadoFallback
+          ? 'Inhabilitado / Sancionado'
+          : 'Inscripto y Habilitado en RUPE';
+      }
+
+      setUocDncpStatus({
+        tipo,
+        estadoTexto: String(data.estado || defaultEstadoTexto).trim(),
+        rucConsultado: String(data.ruc || rucRaw).trim(),
+        motivo: String(data.motivo ?? defaultMotivo).trim() || defaultMotivo,
+        resolucion: String(data.resolucion || data.nroResolucion || data.numero_resolucion || '').trim() || undefined,
+        vigencia: String(data.vigencia || data.fechaVigencia || data.fecha_vigencia || '').trim() || undefined,
+        razonSocial: String(data.razonSocial || data.razon_social || data.nombre || '').trim() || undefined,
+      });
+    } catch {
+      setUocDncpStatus({
+        tipo: 'pendiente',
+        estadoTexto: 'Pendiente de conexión con API DNCP',
+        rucConsultado: rucRaw,
+        motivo: 'No se pudo obtener respuesta de la API DNCP en este momento.',
+      });
+    } finally {
+      window.clearTimeout(timeoutId);
+      setUocLoadingDncp(false);
+    }
+  };
+
+  const getDiasHastaVencimientoCct = (isoDate: string): number | null => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec((isoDate || '').trim());
+    if (!m) return null;
+    const target = new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10), 0, 0, 0, 0);
+    if (isNaN(target.getTime())) return null;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    return Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  };
+
+  const formatFechaIsoCct = (isoDate: string): string => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec((isoDate || '').trim());
+    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+    return isoDate || '—';
+  };
+
+  const resolvePhoneProveedorByRucOrName = (rucStr: string, razonSocialStr?: string): string => {
+    const cleanRuc = rucStr.trim().toLowerCase();
+    const cleanName = (razonSocialStr || '').trim().toLowerCase();
+    const matched = (personas || []).find((p) => {
+      const pDoc = String(p.nro_documento || p.documento_numero || '').trim().toLowerCase();
+      const pName = String(
+        p.nombre_o_razon_social || [p.nombre, p.apellido].filter(Boolean).join(' ')
+      )
+        .trim()
+        .toLowerCase();
+      if (cleanRuc && pDoc && (pDoc === cleanRuc || pDoc.replace(/\D/g, '') === cleanRuc.replace(/\D/g, ''))) {
+        return true;
+      }
+      if (cleanName && pName && (pName === cleanName || pName.includes(cleanName) || cleanName.includes(pName))) {
+        return true;
+      }
+      return false;
+    });
+    return String(matched?.telefono || '').trim();
+  };
+
+  const renderSemaforoPrePagoUoc = (inEditorMode: boolean) => {
+    if (!esSectorPublicoBeta) return null;
+
+    const esPlantillaSolicitudPago =
+      selectedPlantillaId === 'uoc_nota_solicitud_pago' ||
+      /solicitud.*pago/i.test(documentTitle || '');
+
+    const diasCct = getDiasHastaVencimientoCct(uocCctVencimiento);
+    const cctVencido = diasCct !== null && diasCct < 0;
+    const cctProximoVencer = diasCct !== null && diasCct >= 0 && diasCct < 7;
+
+    const control1Ok = Boolean(uocDncpStatus && uocDncpStatus.tipo === 'habilitado_rupe');
+    const control2Ok = Boolean(uocSifenVerificada && uocFacturaNumero.trim().length > 0);
+    const control3Ok = Boolean(uocCctMarcado && uocCctVencimiento.trim().length > 0 && !cctVencido);
+    const control4Ok = Boolean(uocIpsRepseActaVerificada);
+
+    const totalAprobados =
+      (control1Ok ? 1 : 0) +
+      (control2Ok ? 1 : 0) +
+      (control3Ok ? 1 : 0) +
+      (control4Ok ? 1 : 0);
+    const expedienteListo = totalAprobados === 4;
+
+    const faltantes: string[] = [];
+    if (!control1Ok) {
+      if (uocDncpStatus?.tipo === 'inhabilitado') {
+        faltantes.push(`Regularizar situación en DNCP / RUPE (estado actual: ${uocDncpStatus.estadoTexto})`);
+      } else if (uocDncpStatus?.tipo === 'no_rupe') {
+        faltantes.push('Inscripción y habilitación vigente en el RUPE (DNCP)');
+      } else {
+        faltantes.push('Validación de Estado DNCP / RUPE Habilitado (confirmar RUC habilitado en RUPE)');
+      }
+    }
+    if (!control2Ok) {
+      if (uocSifenVerificada && !uocFacturaNumero.trim()) {
+        faltantes.push('Número de Factura Electrónica KuDE / SIFEN');
+      } else {
+        faltantes.push('Factura Electrónica KuDE / SIFEN verificada y N.º de factura');
+      }
+    }
+    if (!control3Ok) {
+      if (cctVencido) {
+        faltantes.push(
+          `Certificado de Cumplimiento Tributario (CCT) renovado (el presentado venció el ${formatFechaIsoCct(
+            uocCctVencimiento
+          )})`
+        );
+      } else {
+        faltantes.push('Certificado de Cumplimiento Tributario (CCT) vigente con fecha de vencimiento');
+      }
+    }
+    if (!control4Ok) {
+      faltantes.push('Constancia IPS / REPSE vigente y Acta de Conformidad firmada');
+    }
+
+    const handleReclamarFaltantesWhatsApp = async () => {
+      if (faltantes.length === 0) return;
+      const proveedorLabel = uocDncpStatus?.razonSocial
+        ? `${uocDncpStatus.razonSocial}${uocPrePagoRuc.trim() ? ` (RUC: ${uocPrePagoRuc.trim()})` : ''}`
+        : uocPrePagoRuc.trim()
+          ? `RUC ${uocPrePagoRuc.trim()}`
+          : 'Proveedor';
+      const defaultPhone = resolvePhoneProveedorByRucOrName(
+        uocPrePagoRuc,
+        uocDncpStatus?.razonSocial
+      );
+
+      const message = [
+        `Estimado/a ${proveedorLabel}:`,
+        `Desde la Unidad Operativa de Contrataciones (UOC) de *${nombreEscHeader}*, le informamos que para dar curso a su solicitud de pago necesitamos regularizar o remitir únicamente la siguiente documentación pendiente o vencida:`,
+        '',
+        ...faltantes.map((item) => `• ${item}`),
+        '',
+        uocFacturaNumero.trim() ? `Referencia Factura N.º: ${uocFacturaNumero.trim()}` : '',
+        'Agradecemos remitir los respaldos actualizados a la brevedad para evitar demoras o rechazo del expediente de pago.',
+      ]
+        .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
+        .join('\n');
+
+      if (isWhatsAppEnabled && workspaceId) {
+        try {
+          const headers: Record<string, string> = {};
+          const user = auth?.currentUser;
+          if (user) {
+            const token = await user.getIdToken();
+            if (token) headers['Authorization'] = `Bearer ${token}`;
+          }
+          const res = await fetch(`/api/whatsapp/status/${encodeURIComponent(workspaceId)}`, {
+            method: 'GET',
+            headers,
+          });
+          if (res.ok) {
+            const statusData = await res.json().catch(() => ({}));
+            if (statusData?.status === 'connected') {
+              setWaModalData({
+                isOpen: true,
+                documentTitle: `Reclamo Pre-Pago UOC · ${uocDncpStatus?.razonSocial || uocPrePagoRuc.trim() || 'Proveedor'}`,
+                defaultMessage: message,
+                defaultPhone,
+              });
+              return;
+            }
+          }
+        } catch {
+          // Usar modal de respaldo si no hay conexión directa de WhatsApp
+        }
+      }
+
+      setUocWaReclamoModal({
+        message,
+        phone: defaultPhone,
+        copied: false,
+      });
+    };
+
+    const collapsedInOtherEditor =
+      inEditorMode && !esPlantillaSolicitudPago && uocSemaforoEditorCollapsed;
+
+    return (
+      <div
+        className={`bg-white rounded-xl border p-4 sm:p-5 space-y-4 transition-all print:hidden ${
+          esPlantillaSolicitudPago
+            ? 'border-indigo-400 ring-2 ring-indigo-500/20 shadow-md'
+            : 'border-slate-200 shadow-xs'
+        }`}
+      >
+        {/* Cabecera del Semáforo Pre-Pago */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div className="flex items-start gap-3 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
+                expedienteListo
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-red-50 border-red-200 text-red-700'
+              }`}
+            >
+              {expedienteListo ? (
+                <ShieldCheck className="w-5 h-5" />
+              ) : (
+                <ShieldAlert className="w-5 h-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Semáforo Pre-Pago Anti-Rechazo (Control UOC)
+                </h3>
+                {esPlantillaSolicitudPago && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    Control Activo · Solicitud de Pago
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Verificación obligatoria de los 4 requisitos documentales antes de remitir el legajo a Tesorería ({totalAprobados}/4 aprobados).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold uppercase tracking-wide border ${
+                expedienteListo
+                  ? 'bg-emerald-600 text-white border-emerald-700'
+                  : 'bg-red-600 text-white border-red-700'
+              }`}
+            >
+              {expedienteListo ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>
+                {expedienteListo
+                  ? 'LISTO PARA PAGO'
+                  : 'EXPEDIENTE INCOMPLETO - RIESGO DE RECHAZO'}
+              </span>
+            </span>
+
+            <button
+              type="button"
+              disabled={expedienteListo}
+              onClick={() => void handleReclamarFaltantesWhatsApp()}
+              className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+              title={
+                expedienteListo
+                  ? 'Los 4 controles están aprobados'
+                  : 'Generar reclamo por WhatsApp detallando únicamente los documentos pendientes o vencidos'
+              }
+            >
+              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>Reclamar faltantes por WhatsApp</span>
+            </button>
+
+            {inEditorMode && !esPlantillaSolicitudPago && (
+              <button
+                type="button"
+                onClick={() => setUocSemaforoEditorCollapsed((prev) => !prev)}
+                className="h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 text-[11px] font-semibold cursor-pointer"
+              >
+                {uocSemaforoEditorCollapsed ? 'Mostrar controles' : 'Minimizar'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Grilla de 4 Controles Obligatorios */}
+        {!collapsedInOtherEditor && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+            {/* 1. Estado DNCP / RUPE Habilitado */}
+            <div
+              className={`rounded-xl border p-3.5 space-y-2.5 ${
+                control1Ok
+                  ? 'bg-emerald-50/40 border-emerald-200'
+                  : 'bg-slate-50/70 border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                      control1Ok ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    1
+                  </span>
+                  <span className="text-xs font-bold text-slate-900">
+                    Estado DNCP / RUPE Habilitado
+                  </span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${
+                    control1Ok
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                      : 'bg-red-50 text-red-700 border-red-200'
+                  }`}
+                >
+                  {control1Ok ? 'Aprobado' : 'Pendiente'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={uocPrePagoRuc}
+                  onChange={(e) => {
+                    setUocPrePagoRuc(e.target.value);
+                    if (uocDncpStatus) setUocDncpStatus(null);
+                    if (uocDncpFeedback) setUocDncpFeedback(null);
+                  }}
+                  placeholder="RUC del proveedor (Ej: 80012345-6)"
+                  className="flex-1 min-w-0 box-border border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-900 bg-white focus:border-slate-400 outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={uocLoadingDncp}
+                  onClick={() => void handleValidarDncpPrePago()}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                >
+                  {uocLoadingDncp ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Landmark className="w-3.5 h-3.5" />
+                  )}
+                  <span>Validar ahora</span>
+                </button>
+              </div>
+
+              {uocDncpFeedback && (
+                <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                  {uocDncpFeedback}
+                </p>
+              )}
+
+              {uocDncpStatus && (
+                <div
+                  className={`rounded-lg border p-2.5 space-y-1 text-[11px] ${
+                    uocDncpStatus.tipo === 'habilitado_rupe'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                      : uocDncpStatus.tipo === 'no_rupe'
+                        ? 'bg-amber-50 border-amber-300 text-amber-950'
+                        : uocDncpStatus.tipo === 'inhabilitado'
+                          ? 'bg-red-50 border-red-200 text-red-950'
+                          : 'bg-slate-100 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                        uocDncpStatus.tipo === 'habilitado_rupe'
+                          ? 'bg-emerald-600 text-white'
+                          : uocDncpStatus.tipo === 'no_rupe'
+                            ? 'bg-amber-600 text-white'
+                            : uocDncpStatus.tipo === 'inhabilitado'
+                              ? 'bg-red-600 text-white'
+                              : 'bg-slate-600 text-white'
+                      }`}
+                    >
+                      {uocDncpStatus.estadoTexto}
+                    </span>
+                    <span className="font-mono text-[10px] font-bold">
+                      RUC {uocDncpStatus.rucConsultado}
+                    </span>
+                  </div>
+                  {uocDncpStatus.razonSocial && (
+                    <p className="font-bold text-slate-900">{uocDncpStatus.razonSocial}</p>
+                  )}
+                  <p className="leading-snug">{uocDncpStatus.motivo}</p>
+                  {(uocDncpStatus.resolucion || uocDncpStatus.vigencia) && (
+                    <div className="flex flex-wrap gap-3 pt-1 border-t border-black/10 text-[10px] font-mono font-semibold">
+                      {uocDncpStatus.resolucion && <span>Resolución: {uocDncpStatus.resolucion}</span>}
+                      {uocDncpStatus.vigencia && <span>Vigencia: {uocDncpStatus.vigencia}</span>}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Factura Electrónica KuDE / SIFEN verificada */}
+            <div
+              className={`rounded-xl border p-3.5 space-y-2.5 ${
+                control2Ok
+                  ? 'bg-emerald-50/40 border-emerald-200'
+                  : 'bg-slate-50/70 border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                      control2Ok ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    2
+                  </span>
+                  <span className="text-xs font-bold text-slate-900">
+                    Factura Electrónica KuDE / SIFEN verificada
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={uocSifenVerificada}
+                  onClick={() => setUocSifenVerificada((prev) => !prev)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    uocSifenVerificada ? 'bg-emerald-600' : 'bg-slate-300'
+                  }`}
+                  title="Marcar KuDE / SIFEN como verificada"
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      uocSifenVerificada ? 'translate-x-4.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                  N.º de Factura Electrónica *
+                </label>
+                <input
+                  type="text"
+                  value={uocFacturaNumero}
+                  onChange={(e) => setUocFacturaNumero(e.target.value)}
+                  placeholder="Ej: 001-001-0004521"
+                  className="w-full box-border border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-900 bg-white focus:border-slate-400 outline-none"
+                />
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                {control2Ok
+                  ? `Comprobante ${uocFacturaNumero.trim()} verificado en SIFEN.`
+                  : uocSifenVerificada && !uocFacturaNumero.trim()
+                    ? 'Ingresá el N.º de factura electrónica para completar este control.'
+                    : 'Activá el control tras validar el KuDE y su CDC en el portal SIFEN.'}
+              </p>
+            </div>
+
+            {/* 3. Certificado de Cumplimiento Tributario (CCT) vigente */}
+            <div
+              className={`rounded-xl border p-3.5 space-y-2.5 ${
+                cctVencido
+                  ? 'bg-red-50/60 border-red-300'
+                  : control3Ok
+                    ? 'bg-emerald-50/40 border-emerald-200'
+                    : 'bg-slate-50/70 border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                      cctVencido
+                        ? 'bg-red-600 text-white'
+                        : control3Ok
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    3
+                  </span>
+                  <span className="text-xs font-bold text-slate-900">
+                    Certificado de Cumplimiento Tributario (CCT) vigente
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={uocCctMarcado}
+                  onClick={() => setUocCctMarcado((prev) => !prev)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    uocCctMarcado ? 'bg-emerald-600' : 'bg-slate-300'
+                  }`}
+                  title="Marcar CCT como verificado"
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      uocCctMarcado ? 'translate-x-4.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                  Fecha de vencimiento del CCT *
+                </label>
+                <input
+                  type="date"
+                  value={uocCctVencimiento}
+                  onChange={(e) => setUocCctVencimiento(e.target.value)}
+                  className="w-full box-border border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 bg-white focus:border-slate-400 outline-none"
+                />
+              </div>
+
+              {cctVencido && (
+                <div className="flex items-center gap-1.5 bg-red-100 border border-red-300 text-red-900 rounded-lg px-2.5 py-1.5 text-[11px] font-bold">
+                  <AlertTriangle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                  <span>
+                    ALERTA: CCT VENCIDO hace {Math.abs(diasCct as number)}{' '}
+                    {Math.abs(diasCct as number) === 1 ? 'día' : 'días'} ({formatFechaIsoCct(uocCctVencimiento)}). Rechazo seguro en Tesorería.
+                  </span>
+                </div>
+              )}
+
+              {cctProximoVencer && (
+                <div className="flex items-center gap-1.5 bg-amber-100 border border-amber-300 text-amber-950 rounded-lg px-2.5 py-1.5 text-[11px] font-bold">
+                  <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span>
+                    ALERTA AUTOMÁTICA: El CCT vence{' '}
+                    {diasCct === 0
+                      ? 'HOY'
+                      : `en ${diasCct} ${diasCct === 1 ? 'día' : 'días'}`}{' '}
+                    (&lt; 7 días). Solicitar renovación preventiva al proveedor.
+                  </span>
+                </div>
+              )}
+
+              {!cctVencido && !cctProximoVencer && (
+                <p className="text-[11px] text-slate-500">
+                  {control3Ok
+                    ? `CCT vigente hasta el ${formatFechaIsoCct(uocCctVencimiento)} (${diasCct} días restantes).`
+                    : 'Activá el control y cargá la fecha de vencimiento del CCT DNIT.'}
+                </p>
+              )}
+            </div>
+
+            {/* 4. Constancia IPS / REPSE y Acta de Conformidad firmada */}
+            <div
+              className={`rounded-xl border p-3.5 flex flex-col justify-between space-y-2.5 ${
+                control4Ok
+                  ? 'bg-emerald-50/40 border-emerald-200'
+                  : 'bg-slate-50/70 border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                      control4Ok ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    4
+                  </span>
+                  <span className="text-xs font-bold text-slate-900">
+                    Constancia IPS / REPSE y Acta de Conformidad firmada
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={uocIpsRepseActaVerificada}
+                  onClick={() => setUocIpsRepseActaVerificada((prev) => !prev)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    uocIpsRepseActaVerificada ? 'bg-emerald-600' : 'bg-slate-300'
+                  }`}
+                  title="Marcar Constancia IPS / REPSE y Acta de Conformidad como verificadas"
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      uocIpsRepseActaVerificada ? 'translate-x-4.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="bg-white/80 border border-slate-200 rounded-lg p-2.5 text-[11px] text-slate-600 space-y-1">
+                <p className="font-semibold text-slate-800">
+                  Checklist del legajo físico/digital adjunto:
+                </p>
+                <p>• Constancia vigente de no adeudar aportes al IPS.</p>
+                <p>• Constancia de cumplimiento laboral / REPSE (MTESS).</p>
+                <p>• Acta de Recepción / Conformidad suscripta por el Administrador de Contrato.</p>
+              </div>
+
+              <p className="text-[11px] font-semibold">
+                {control4Ok ? (
+                  <span className="text-emerald-700">
+                    Documentación previsional, laboral y de conformidad verificada.
+                  </span>
+                ) : (
+                  <span className="text-slate-500 font-normal">
+                    Pendiente confirmar IPS, REPSE y Acta de Conformidad firmada.
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const handleSendDocumentByWhatsApp = (
     rawTitle?: string,
     rawContent?: string,
@@ -2634,6 +3354,13 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
     const bodyHtmlClean = limpiarNodosVaciosFinalesHtml(
       protegerBloquesFirmaYEncabezados(limpiarNodosVaciosFinalesHtml(tempWrap.innerHTML))
     );
+
+    const usuarioEmisorUoc = esSectorPublicoBeta
+      ? resolveUocUsuarioEmisor(currentUser, activeUserData, workspaceData, userProfile)
+      : '';
+    const uocLegalSignatureBlock = esSectorPublicoBeta
+      ? buildUocLegalSignatureHtml(nombreEscHeader, usuarioEmisorUoc)
+      : '';
 
     setIsExportingPDF(true);
     let offscreenHost: HTMLDivElement | null = null;
@@ -2794,8 +3521,69 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
             color: #475569 !important;
             margin: 0 !important;
           }
+          .olga-pdf-sheet .uoc-legal-signature-box,
+          .olga-pdf-sheet .uoc-legal-signature-box * {
+            white-space: normal !important;
+            font-family: Arial, Helvetica, sans-serif !important;
+            box-sizing: border-box !important;
+          }
+          .olga-pdf-sheet .uoc-legal-signature-box {
+            margin: 22px 0 4px 0 !important;
+            padding: 12px 16px 10px 16px !important;
+            border: 1px solid #94a3b8 !important;
+            border-radius: 6px !important;
+            background: #f8fafc !important;
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+          }
+          .olga-pdf-sheet .uoc-legal-signature-header {
+            font-size: 7.5pt !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.06em !important;
+            text-transform: uppercase !important;
+            color: #334155 !important;
+            text-align: center !important;
+            margin: 0 0 26px 0 !important;
+          }
+          .olga-pdf-sheet .uoc-legal-signature-grid {
+            display: flex !important;
+            justify-content: space-between !important;
+            gap: 28px !important;
+            margin: 0 !important;
+          }
+          .olga-pdf-sheet .uoc-legal-signature-col {
+            flex: 1 !important;
+            text-align: center !important;
+            margin: 0 !important;
+          }
+          .olga-pdf-sheet .uoc-legal-signature-line {
+            border-top: 1px solid #334155 !important;
+            width: 82% !important;
+            margin: 0 auto 5px auto !important;
+            height: 1px !important;
+          }
+          .olga-pdf-sheet .uoc-legal-signature-role {
+            font-size: 9pt !important;
+            font-weight: 700 !important;
+            color: #0f172a !important;
+            margin: 0 0 2px 0 !important;
+          }
+          .olga-pdf-sheet .uoc-legal-signature-sub {
+            font-size: 7.2pt !important;
+            color: #475569 !important;
+            margin: 0 !important;
+          }
+          .olga-pdf-sheet .uoc-legal-signature-note {
+            margin: 10px 0 0 0 !important;
+            padding-top: 6px !important;
+            border-top: 1px dashed #cbd5e1 !important;
+            font-size: 7pt !important;
+            color: #475569 !important;
+            text-align: center !important;
+            line-height: 1.3 !important;
+          }
         </style>
-        <div class="olga-pdf-sheet">${effectiveIncludeHeader ? buildMembreteHtml() : ''}${bodyHtmlClean}</div>
+        <div class="olga-pdf-sheet">${effectiveIncludeHeader ? buildMembreteHtml() : ''}${bodyHtmlClean}${uocLegalSignatureBlock}</div>
       `;
 
       document.body.appendChild(offscreenHost);
@@ -2836,8 +3624,12 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
 
       const pageWidthMm = 210;
       const pageHeightMm = 297;
-      const marginTopMm = marginCfg.topCm * 10;
-      const marginBottomMm = marginCfg.bottomCm * 10;
+      const marginTopMm = esSectorPublicoBeta
+        ? Math.max(marginCfg.topCm * 10, 16)
+        : marginCfg.topCm * 10;
+      const marginBottomMm = esSectorPublicoBeta
+        ? Math.max(marginCfg.bottomCm * 10, 25)
+        : marginCfg.bottomCm * 10;
       const usableHeightMm = Math.max(100, pageHeightMm - marginTopMm - marginBottomMm);
       const pxPerMm = canvas.width / pageWidthMm;
       const maxSliceHeightPx = Math.floor(usableHeightMm * pxPerMm);
@@ -2962,6 +3754,15 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
       if (pageIndex === 0) {
         alert('No se detectó contenido visible para exportar a PDF.');
         return;
+      }
+
+      if (esSectorPublicoBeta) {
+        await applyUocAuditOverlayToPdf(pdf, {
+          institucion: nombreEscHeader,
+          usuarioEmisor: usuarioEmisorUoc,
+          documentoTitulo: cleanTitle,
+          contenidoResumen: plainCheck || cleanTitle,
+        });
       }
 
       pdf.save(safeFileName);
@@ -5872,7 +6673,7 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
   };
 
   // Motor de Impresión Oficial (Hoja en Blanco A4 - Flujo Continuo Nativo)
-  const handleImprimirPDF = () => {
+  const handleImprimirPDF = async () => {
     const rawContent = editorContentRef.current?.innerHTML || editorText;
     const content = sanitizarEtiquetasLiteralesHtml(
       limpiarEspaciadoresVisualesHtml(
@@ -6118,6 +6919,43 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
     const printLineHeight = editorLineHeight || '1.5';
     const printMarginCss = (PAGE_MARGIN_PROFILES[pageMargins] || PAGE_MARGIN_PROFILES.normal).cssMargin;
 
+    const uocPrintAudit = esSectorPublicoBeta
+      ? await buildUocAuditMetadata({
+          institucion: nombreEscHeader,
+          usuarioEmisor: resolveUocUsuarioEmisor(
+            currentUser,
+            activeUserData,
+            workspaceData,
+            userProfile
+          ),
+          documentoTitulo: title,
+          contenidoResumen: stripHtmlToPlainText(bodyHtml) || title,
+        })
+      : null;
+
+    const uocAtPageExtra = uocPrintAudit
+      ? `
+      @top-left {
+        content: "CONTROL DOCUMENTAL UOC • ${uocPrintAudit.institucion.toUpperCase().replace(/"/g, "'")}";
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 7pt;
+        color: #64748b;
+        vertical-align: bottom;
+        padding-bottom: 4pt;
+      }
+      @top-right {
+        content: "Foja " counter(page, decimal-leading-zero) " de " counter(pages, decimal-leading-zero);
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 8.5pt;
+        font-weight: 700;
+        color: #0f172a;
+        vertical-align: bottom;
+        padding-bottom: 4pt;
+      }`
+      : '';
+
+    const uocEffectivePageMargin = uocPrintAudit ? '18mm 20mm 16mm 20mm' : printMarginCss;
+
     const htmlToPrint = `<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -6126,7 +6964,7 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
   <style>
     @page {
       size: A4 portrait;
-      margin: ${printMarginCss};
+      margin: ${uocEffectivePageMargin};${uocAtPageExtra}
     }
 
     *, *::before, *::after {
@@ -6384,10 +7222,203 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
         margin-top: 0 !important;
       }
     }
+
+    /* Estilos exclusivos para impresión auditada UOC */
+    .uoc-official-watermark {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) rotate(-35deg);
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 24pt;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      color: #475569;
+      opacity: 0.08;
+      white-space: nowrap;
+      pointer-events: none;
+      z-index: 0;
+      user-select: none;
+    }
+    table.uoc-print-shell {
+      position: relative;
+      z-index: 1;
+      width: 100% !important;
+      border-collapse: collapse !important;
+      margin: 0 !important;
+      border: none !important;
+      break-inside: auto !important;
+      page-break-inside: auto !important;
+    }
+    table.uoc-print-shell > thead,
+    table.uoc-print-shell > tbody,
+    table.uoc-print-shell > tfoot,
+    table.uoc-print-shell > thead > tr,
+    table.uoc-print-shell > tbody > tr,
+    table.uoc-print-shell > tfoot > tr {
+      border: none !important;
+      break-inside: auto !important;
+      page-break-inside: auto !important;
+    }
+    td.uoc-print-shell-cell {
+      border: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      vertical-align: top !important;
+    }
+    .uoc-print-top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 0.75pt solid #cbd5e1;
+      padding-bottom: 4px;
+      margin-bottom: 10px;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 7.5pt;
+      color: #475569;
+      white-space: normal !important;
+    }
+    .uoc-legal-signature-box,
+    .uoc-legal-signature-box * {
+      white-space: normal !important;
+      font-family: Arial, Helvetica, sans-serif !important;
+    }
+    .uoc-legal-signature-box {
+      margin-top: 24px !important;
+      padding: 12px 16px 10px 16px !important;
+      border: 1pt solid #94a3b8 !important;
+      border-radius: 5px !important;
+      background: #f8fafc !important;
+      break-inside: avoid !important;
+      page-break-inside: avoid !important;
+    }
+    .uoc-legal-signature-header {
+      font-size: 7.5pt !important;
+      font-weight: 700 !important;
+      letter-spacing: 0.06em !important;
+      text-transform: uppercase !important;
+      color: #334155 !important;
+      text-align: center !important;
+      margin-bottom: 26px !important;
+    }
+    .uoc-legal-signature-grid {
+      display: flex !important;
+      justify-content: space-between !important;
+      gap: 28px !important;
+    }
+    .uoc-legal-signature-col {
+      flex: 1 !important;
+      text-align: center !important;
+    }
+    .uoc-legal-signature-line {
+      border-top: 1pt solid #334155 !important;
+      width: 82% !important;
+      margin: 0 auto 5px auto !important;
+    }
+    .uoc-legal-signature-role {
+      font-size: 9pt !important;
+      font-weight: 700 !important;
+      color: #0f172a !important;
+      margin-bottom: 2px !important;
+    }
+    .uoc-legal-signature-sub {
+      font-size: 7.2pt !important;
+      color: #475569 !important;
+    }
+    .uoc-legal-signature-note {
+      margin-top: 10px !important;
+      padding-top: 6px !important;
+      border-top: 0.75pt dashed #cbd5e1 !important;
+      font-size: 7pt !important;
+      color: #475569 !important;
+      text-align: center !important;
+      line-height: 1.3 !important;
+    }
+    .uoc-audit-footer {
+      margin-top: 12px;
+      padding-top: 6px;
+      border-top: 1pt solid #94a3b8;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-family: Arial, Helvetica, sans-serif;
+      color: #0f172a;
+      white-space: normal !important;
+    }
+    .uoc-audit-footer-meta {
+      flex: 1;
+      min-width: 0;
+      font-size: 7pt;
+      line-height: 1.35;
+      text-align: left;
+      white-space: normal !important;
+    }
+    .uoc-audit-footer-meta strong {
+      font-weight: 700;
+    }
+    .uoc-audit-footer-hash {
+      font-family: "Courier New", monospace;
+      font-size: 7pt;
+      font-weight: 700;
+      color: #0f172a;
+      margin-top: 2px;
+    }
+    .uoc-audit-footer-sub {
+      font-size: 6.2pt;
+      color: #64748b;
+      margin-top: 1px;
+    }
+    .uoc-audit-footer-qr {
+      width: 54px !important;
+      height: 54px !important;
+      max-width: 54px !important;
+      margin: 0 !important;
+      flex-shrink: 0;
+      display: block !important;
+    }
   </style>
 </head>
 <body>
-  <div class="documento-notarial">${membreteHtml}${bodyHtml}</div>
+  ${
+    uocPrintAudit
+      ? `<div class="uoc-official-watermark">DOCUMENTO OFICIAL CONTROLADO - UOC</div>
+  <table class="uoc-print-shell">
+    <thead>
+      <tr>
+        <td class="uoc-print-shell-cell">
+          <div class="uoc-print-top-bar">
+            <span><strong>CONTROL DOCUMENTAL UOC</strong> • ${escapeHtml(uocPrintAudit.institucion)}</span>
+            <span>Integridad: <strong style="font-family:'Courier New',monospace;">${escapeHtml(uocPrintAudit.hashIntegridad)}</strong></span>
+          </div>
+        </td>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="uoc-print-shell-cell">
+          <div class="documento-notarial">${membreteHtml}${bodyHtml}${buildUocLegalSignatureHtml(uocPrintAudit.institucion, uocPrintAudit.usuarioEmisor)}</div>
+        </td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr>
+        <td class="uoc-print-shell-cell">
+          <div class="uoc-audit-footer">
+            <div class="uoc-audit-footer-meta">
+              <div><strong>TRAZABILIDAD CONTRALORÍA Y AUDITORÍA INTERNA — ${escapeHtml(uocPrintAudit.institucion)}</strong></div>
+              <div>Usuario emisor: ${escapeHtml(uocPrintAudit.usuarioEmisor)} &nbsp;|&nbsp; Generado: ${escapeHtml(uocPrintAudit.fechaHoraGeneracion)}</div>
+              <div class="uoc-audit-footer-hash">${escapeHtml(uocPrintAudit.hashIntegridad)}</div>
+              <div class="uoc-audit-footer-sub">Verificación digital mediante código QR • Ley N.º 7021/2022 de Suministro y Contrataciones Públicas</div>
+            </div>
+            ${uocPrintAudit.qrDataUrl ? `<img src="${uocPrintAudit.qrDataUrl}" alt="QR Verificación Auditoría UOC" class="uoc-audit-footer-qr" />` : ''}
+          </div>
+        </td>
+      </tr>
+    </tfoot>
+  </table>`
+      : `<div class="documento-notarial">${membreteHtml}${bodyHtml}</div>`
+  }
 </body>
 </html>`;
 
@@ -7177,6 +8208,8 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
               </div>
             </div>
           </div>
+
+          {esSectorPublicoBeta && renderSemaforoPrePagoUoc(false)}
         </>
       )}
 
@@ -7720,6 +8753,8 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
               </div>
             )}
           </div>
+
+          {esSectorPublicoBeta && renderSemaforoPrePagoUoc(true)}
 
           {/* MESA DE TRABAJO Y HOJA DEL DOCUMENTO */}
           <div className="bg-[#e2e8f0] py-8 px-4 sm:px-8 rounded-xl border border-slate-300/70 overflow-x-auto flex flex-col items-center">
@@ -9240,10 +10275,110 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
           workspaceId={workspaceId}
           documentTitle={waModalData.documentTitle}
           defaultMessage={waModalData.defaultMessage}
+          defaultPhone={waModalData.defaultPhone}
           fileBase64={waModalData.fileBase64}
           fileName={waModalData.fileName}
           mimetype="application/pdf"
         />
+      )}
+
+      {esSectorPublicoBeta && uocWaReclamoModal && (
+        <div
+          className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm print:hidden"
+          onClick={() => setUocWaReclamoModal(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <MessageCircle className="w-5 h-5 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold truncate">
+                    Reclamar Documentación Faltante por WhatsApp
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Mensaje generado únicamente con los controles pendientes o vencidos.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUocWaReclamoModal(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Teléfono del proveedor (opcional para WhatsApp Web)
+                </label>
+                <input
+                  type="text"
+                  value={uocWaReclamoModal.phone}
+                  onChange={(e) =>
+                    setUocWaReclamoModal((prev) =>
+                      prev ? { ...prev, phone: e.target.value } : null
+                    )
+                  }
+                  placeholder="Ej: 595981123456"
+                  className="w-full box-border border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono text-slate-900 bg-slate-50 focus:bg-white focus:border-slate-400 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Mensaje al proveedor
+                </label>
+                <textarea
+                  rows={8}
+                  value={uocWaReclamoModal.message}
+                  onChange={(e) =>
+                    setUocWaReclamoModal((prev) =>
+                      prev ? { ...prev, message: e.target.value, copied: false } : null
+                    )
+                  }
+                  className="w-full box-border border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 bg-slate-50 focus:bg-white focus:border-slate-400 outline-none resize-y"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(uocWaReclamoModal.message).catch(() => undefined);
+                    setUocWaReclamoModal((prev) => (prev ? { ...prev, copied: true } : null));
+                  }}
+                  className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {uocWaReclamoModal.copied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-slate-500" />
+                  )}
+                  <span>{uocWaReclamoModal.copied ? 'Copiado' : 'Copiar mensaje'}</span>
+                </button>
+
+                <a
+                  href={`https://wa.me/${uocWaReclamoModal.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
+                    uocWaReclamoModal.message
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Abrir en WhatsApp</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
