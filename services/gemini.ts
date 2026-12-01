@@ -371,8 +371,15 @@ export interface ExpedientePdfAnalysisPayload {
   nroExpediente?: string;
   anio?: string;
   juzgado: string;
+  fuero?: string;
   tipoJuicio: string;
   rolParteSugerido: string;
+  clienteNombre?: string;
+  tipoActuacion?: string;
+  fechaNotificacion?: string;
+  puntosFuertes?: string[];
+  falenciasContraparte?: string[];
+  notasEstrategicas?: string;
   resumenHechos: string;
   fundamentoCPC?: string;
   plazoPrincipal: {
@@ -389,12 +396,163 @@ export interface ExpedientePdfAnalysisPayload {
   }>;
 }
 
+const RADIOGRAFIA_TIMEOUT_MS = 45000;
+const EXPEDIENTE_MODAL_TIMEOUT_MS = 35000;
+
+const MAX_ANALISIS_DIRECTO_MSG =
+  'El archivo supera el límite de análisis directo (máx. 2.5 MB). Comprimí el PDF o subí las fojas clave';
+
+const stripBase64FromText = (value: unknown, maxLen: number): string => {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/data:[a-z0-9/+.-]+;base64,[A-Za-z0-9+/=\s]+/gi, '[archivo omitido]')
+    .trim()
+    .slice(0, maxLen);
+};
+
+interface PostGeminiExpedienteOptions {
+  htmlErrorMsg?: string;
+  allowPlainTextFallback?: boolean;
+  retryOnTransientHtml?: boolean;
+  unwrapDataObject?: boolean;
+}
+
+const postGeminiExpedienteJson = async <T = any>(
+  endpoint: string,
+  bodyPayload: Record<string, unknown>,
+  timeoutMs: number,
+  defaultErrorMsg: string,
+  options?: PostGeminiExpedienteOptions
+): Promise<T> => {
+  const htmlErrMessage = options?.htmlErrorMsg || MAX_ANALISIS_DIRECTO_MSG;
+  const allowPlainTextFallback = Boolean(options?.allowPlainTextFallback);
+  const unwrapDataObject = options?.unwrapDataObject !== false;
+  const maxAttempts = options?.retryOnTransientHtml ? 2 : 1;
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort(
+      new Error(`Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al analizar con Gemini.`)
+    );
+  }, timeoutMs);
+
+  try {
+    const baseHeaders = await getAuthHeaders();
+    const headers: Record<string, string> = {
+      ...baseHeaders,
+      Accept: 'application/json',
+    };
+    const serializedBody = JSON.stringify(bodyPayload);
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        cache: 'no-store',
+        signal: controller.signal,
+        body: serializedBody,
+      });
+
+      const rawText = await response.text();
+      const trimmedRaw = rawText.trim();
+      const looksLikeHtml = trimmedRaw.startsWith('<') || /<!doctype|<html/i.test(trimmedRaw);
+
+      if (response.status === 413) {
+        throw new Error(MAX_ANALISIS_DIRECTO_MSG);
+      }
+
+      if (looksLikeHtml) {
+        if (attempt < maxAttempts && !timedOut) {
+          await new Promise((resolve) => setTimeout(resolve, 650));
+          continue;
+        }
+        throw new Error(htmlErrMessage);
+      }
+
+      let parsed: any = null;
+      let parsedIsValidJson = false;
+      if (trimmedRaw) {
+        try {
+          parsed = JSON.parse(trimmedRaw);
+          parsedIsValidJson = true;
+        } catch {
+          parsedIsValidJson = false;
+        }
+      }
+
+      if (!response.ok) {
+        if (
+          attempt < maxAttempts &&
+          (response.status === 502 || response.status === 503 || response.status === 504) &&
+          !timedOut
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 750));
+          continue;
+        }
+        const exactError =
+          parsedIsValidJson && parsed && typeof parsed.error === 'string' && parsed.error.trim()
+            ? parsed.error.trim()
+            : allowPlainTextFallback && !parsedIsValidJson && trimmedRaw && trimmedRaw.length < 400
+              ? trimmedRaw
+              : `Error HTTP ${response.status}: ${defaultErrorMsg}`;
+        throw new Error(exactError);
+      }
+
+      if (parsedIsValidJson) {
+        if (unwrapDataObject && parsed?.data && typeof parsed.data === 'object') {
+          return parsed.data as T;
+        }
+        if (parsed !== null && parsed !== undefined) {
+          return parsed as T;
+        }
+      } else if (allowPlainTextFallback && trimmedRaw) {
+        return { text: trimmedRaw } as T;
+      } else if (trimmedRaw && !parsedIsValidJson) {
+        throw new Error(htmlErrMessage);
+      }
+
+      throw new Error('Gemini devolvió una respuesta vacía o inválida.');
+    }
+
+    throw new Error(defaultErrorMsg);
+  } catch (err: any) {
+    if (timedOut || err?.name === 'AbortError') {
+      throw new Error(
+        `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s). El análisis con Gemini no respondió a tiempo.`
+      );
+    }
+    if (/unexpected token\s*['"`]?<|not valid json|<!doctype/i.test(String(err?.message || ''))) {
+      throw new Error(htmlErrMessage);
+    }
+    throw new Error(err?.message || defaultErrorMsg);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+};
+
 export const analyzeExpedientePdf = async (
   fileBase64: string,
   mimeType: string,
-  options?: { fileName?: string; rolParteHint?: string; esAbogado?: boolean }
+  options?: { fileName?: string; rolParteHint?: string; esAbogado?: boolean; timeoutMs?: number }
 ): Promise<ExpedientePdfAnalysisPayload> => {
   const esAbogado = Boolean(options?.esAbogado);
+  if (esAbogado) {
+    return postGeminiExpedienteJson<ExpedientePdfAnalysisPayload>(
+      '/api/gemini/analyze-expediente-pdf',
+      {
+        fileBase64,
+        mimeType,
+        fileName: options?.fileName,
+        rolParteHint: options?.rolParteHint,
+        esAbogado: true,
+      },
+      options?.timeoutMs ?? EXPEDIENTE_MODAL_TIMEOUT_MS,
+      'No se pudo analizar el documento en este momento. Intenta nuevamente.'
+    );
+  }
+
   const headers = await getAuthHeaders();
   const reqInit: RequestInit = {
     method: 'POST',
@@ -404,12 +562,10 @@ export const analyzeExpedientePdf = async (
       mimeType,
       fileName: options?.fileName,
       rolParteHint: options?.rolParteHint,
-      esAbogado,
+      esAbogado: false,
     }),
   };
-  const response = esAbogado
-    ? await fetchWith503Retry('/api/gemini/analyze-expediente-pdf', reqInit, 1)
-    : await fetch('/api/gemini/analyze-expediente-pdf', reqInit);
+  const response = await fetch('/api/gemini/analyze-expediente-pdf', reqInit);
 
   if (!response.ok) {
     const errMsg = await parseJsonError(
@@ -425,6 +581,237 @@ export const analyzeExpedientePdf = async (
   }
 
   throw new Error('La IA no devolvió datos procesales válidos para este documento.');
+};
+
+export interface RadiografiaActuacionResponse {
+  tipoActuacion: 'Demanda' | 'Contestación' | 'Providencia' | 'Sentencia' | 'Carpeta Fiscal' | 'Otro';
+  fechaNotificacion: string;
+  notaResumen: string;
+  resumenEjecutivo: string;
+  puntosFuertes: string[];
+  puntosFortaleza: string[];
+  falenciasContraparte: string[];
+  plazoSugerido: {
+    aplicaPlazo: boolean;
+    dias: number;
+    descripcion: string;
+    titulo: string;
+    diasPlazo: number;
+    tipoComputo: 'habiles' | 'corridos';
+    fechaVencimiento: string;
+    fundamentoLegal: string;
+  } | null;
+  generadaAt: string;
+}
+
+export const generarRadiografiaActuacionIA = async (params: {
+  fileBase64?: string;
+  fileUrl?: string;
+  extractedText?: string;
+  mimeType: string;
+  fileName?: string;
+  fuero: string;
+  tipoActuacion?: string;
+  fechaNotificacion?: string;
+  rolParte?: string;
+  caratula?: string;
+  nota?: string;
+  timeoutMs?: number;
+}): Promise<RadiografiaActuacionResponse> => {
+  return postGeminiExpedienteJson<RadiografiaActuacionResponse>(
+    '/api/gemini/radiografia-actuacion',
+    params as unknown as Record<string, unknown>,
+    params.timeoutMs ?? RADIOGRAFIA_TIMEOUT_MS,
+    'Error inesperado al analizar la actuación con Gemini.'
+  );
+};
+
+export interface ExpedienteChatContextActuacion {
+  tipoActuacion: string;
+  fechaNotificacion: string;
+  archivoNombre: string;
+  notaResumen?: string;
+  resumenEjecutivo?: string;
+  puntosFuertes?: string[];
+  falenciasContraparte?: string[];
+  plazoSugerido?: {
+    aplicaPlazo: boolean;
+    dias?: number;
+    descripcion?: string;
+    fechaVencimiento?: string;
+    fundamentoLegal?: string;
+  } | null;
+}
+
+export const consultarChatExpedienteIA = async (params: {
+  expediente: {
+    id: string;
+    caratula: string;
+    nroExpediente?: string;
+    anio?: string;
+    fuero: string;
+    juzgado?: string;
+    tipoJuicio?: string;
+    rolParte?: string;
+    estado?: string;
+  };
+  actuaciones: ExpedienteChatContextActuacion[];
+  historialChat: Array<{ role: 'user' | 'assistant'; content: string }>;
+  pregunta: string;
+  timeoutMs?: number;
+  modoEdicion?: 'editar_escrito';
+  tituloActual?: string;
+  textoActual?: string;
+  instruccion?: string;
+}): Promise<string> => {
+  const timeoutMs = params.timeoutMs ?? 45000;
+
+  // Sanitización estricta solo-texto: únicamente carátula/metadatos, radiografías y últimos 10 mensajes (nunca base64)
+  const cleanExpediente = {
+    id: stripBase64FromText(params.expediente?.id, 120),
+    caratula: stripBase64FromText(params.expediente?.caratula, 260),
+    nroExpediente: stripBase64FromText(params.expediente?.nroExpediente, 60),
+    anio: stripBase64FromText(params.expediente?.anio, 12),
+    fuero: stripBase64FromText(params.expediente?.fuero, 40) || 'Civil',
+    juzgado: stripBase64FromText(params.expediente?.juzgado, 160),
+    tipoJuicio: stripBase64FromText(params.expediente?.tipoJuicio, 60),
+    rolParte: stripBase64FromText(params.expediente?.rolParte, 60),
+    estado: stripBase64FromText(params.expediente?.estado, 60),
+  };
+
+  const cleanActuaciones: ExpedienteChatContextActuacion[] = Array.isArray(params.actuaciones)
+    ? params.actuaciones.slice(0, 40).map((act) => ({
+        tipoActuacion: stripBase64FromText(act?.tipoActuacion, 50) || 'Otro',
+        fechaNotificacion: stripBase64FromText(act?.fechaNotificacion, 20),
+        archivoNombre: stripBase64FromText(act?.archivoNombre, 180),
+        notaResumen: stripBase64FromText(act?.notaResumen, 500),
+        resumenEjecutivo: stripBase64FromText(act?.resumenEjecutivo, 2500),
+        puntosFuertes: Array.isArray(act?.puntosFuertes)
+          ? act.puntosFuertes.map((p) => stripBase64FromText(p, 400)).filter(Boolean).slice(0, 6)
+          : [],
+        falenciasContraparte: Array.isArray(act?.falenciasContraparte)
+          ? act.falenciasContraparte.map((f) => stripBase64FromText(f, 400)).filter(Boolean).slice(0, 6)
+          : [],
+        plazoSugerido: act?.plazoSugerido
+          ? {
+              aplicaPlazo: Boolean(act.plazoSugerido.aplicaPlazo),
+              dias: Number(act.plazoSugerido.dias) || 0,
+              descripcion: stripBase64FromText(act.plazoSugerido.descripcion, 300),
+              fechaVencimiento: stripBase64FromText(act.plazoSugerido.fechaVencimiento, 20),
+              fundamentoLegal: stripBase64FromText(act.plazoSugerido.fundamentoLegal, 200),
+            }
+          : null,
+      }))
+    : [];
+
+  const cleanHistorial = Array.isArray(params.historialChat)
+    ? params.historialChat
+        .slice(-10)
+        .map((m) => ({
+          role: m?.role === 'assistant' ? ('assistant' as const) : ('user' as const),
+          content: stripBase64FromText(m?.content, 4000),
+        }))
+        .filter((m) => m.content.length > 0)
+    : [];
+
+  const payload = await postGeminiExpedienteJson<
+    string | { text?: unknown; data?: { text?: unknown } }
+  >(
+    '/api/gemini/expediente-chat',
+    {
+      expediente: cleanExpediente,
+      actuaciones: cleanActuaciones,
+      historialChat: cleanHistorial,
+      pregunta: stripBase64FromText(params.pregunta, 2500),
+      ...(params.modoEdicion ? { modoEdicion: params.modoEdicion } : {}),
+      ...(params.tituloActual ? { tituloActual: stripBase64FromText(params.tituloActual, 200) } : {}),
+      ...(params.textoActual ? { textoActual: stripBase64FromText(params.textoActual, 30000) } : {}),
+      ...(params.instruccion ? { instruccion: stripBase64FromText(params.instruccion, 2000) } : {}),
+    },
+    timeoutMs,
+    'Error inesperado al consultar el Chat IA del expediente.',
+    {
+      htmlErrorMsg:
+        'El servidor devolvió HTML en lugar de una respuesta del asistente jurídico. Intentá nuevamente.',
+      allowPlainTextFallback: true,
+      retryOnTransientHtml: true,
+      unwrapDataObject: false,
+    }
+  );
+
+  const rawReply =
+    typeof payload === 'string'
+      ? payload.trim()
+      : typeof payload?.text === 'string' && payload.text.trim()
+        ? payload.text.trim()
+        : typeof payload?.data?.text === 'string' && payload.data.text.trim()
+          ? payload.data.text.trim()
+          : '';
+
+  if (rawReply) {
+    return limpiarLatexJuridico(rawReply);
+  }
+
+  throw new Error('La IA no generó respuesta para esta consulta.');
+};
+
+export const asistirEdicionEscritoExpedienteIA = async (params: {
+  expediente: {
+    id: string;
+    caratula: string;
+    nroExpediente?: string;
+    anio?: string;
+    fuero: string;
+    juzgado?: string;
+    tipoJuicio?: string;
+    rolParte?: string;
+    estado?: string;
+  };
+  actuaciones: ExpedienteChatContextActuacion[];
+  tituloActual: string;
+  textoActual: string;
+  instruccion: string;
+  timeoutMs?: number;
+}): Promise<string> => {
+  const cleanCurrentText = stripBase64FromText(params.textoActual, 30000);
+  const cleanInstruction = stripBase64FromText(params.instruccion, 2000);
+  const cleanTitle = stripBase64FromText(params.tituloActual, 200) || 'Escrito Judicial';
+
+  const draftChunks: string[] = [];
+  for (let i = 0; i < cleanCurrentText.length && draftChunks.length < 8; i += 3900) {
+    draftChunks.push(cleanCurrentText.slice(i, i + 3900));
+  }
+
+  const historialFallback: Array<{ role: 'user' | 'assistant'; content: string }> = [
+    {
+      role: 'user',
+      content: `Te comparto el borrador actual titulado "${cleanTitle}" para editarlo exclusivamente según derecho procesal paraguayo.`,
+    },
+    ...draftChunks.map((chunk) => ({
+      role: 'assistant' as const,
+      content: chunk,
+    })),
+  ];
+
+  const preguntaEdicion = [
+    `[MODO EDITOR DE ESCRITO JUDICIAL · TÍTULO: "${cleanTitle}"]`,
+    `Aplicá al borrador compartido inmediatamente arriba la siguiente instrucción del abogado: "${cleanInstruction}".`,
+    `Reglas obligatorias:`,
+    `1. Si la instrucción es ajena al ámbito jurídico o a este expediente, respondé únicamente en una oración breve: "Solo estoy habilitado para asistir en materia jurídica y procesal de este expediente."`,
+    `2. Caso contrario, devolvé EXCLUSIVAMENTE el texto completo y corregido del escrito en español formal de Paraguay, sin saludos, sin explicaciones, sin notas al pie y sin marcas Markdown (** o #).`,
+  ].join('\n');
+
+  return consultarChatExpedienteIA({
+    expediente: params.expediente,
+    actuaciones: params.actuaciones,
+    historialChat: historialFallback,
+    pregunta: preguntaEdicion,
+    timeoutMs: params.timeoutMs ?? 45000,
+    modoEdicion: 'editar_escrito',
+    tituloActual: cleanTitle,
+    textoActual: cleanCurrentText,
+    instruccion: cleanInstruction,
+  });
 };
 
 export interface MemoriaDocumentoEscritoPayload {

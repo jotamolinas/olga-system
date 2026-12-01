@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   Bell,
   BookOpen,
   Briefcase,
@@ -9,6 +10,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
   Edit3,
@@ -32,15 +34,22 @@ import {
   X,
 } from 'lucide-react';
 import { collection, deleteDoc, doc, getDoc, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
+import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import {
+  ActuacionExpediente,
+  ChatExpedienteMessage,
   EstadoExpediente,
   Expediente,
   ExpedienteAnalisisIA,
   ExpedienteDocumentoMemoria,
+  FueroExpediente,
   OrigenDocumentoExpediente,
   Persona,
   PlazoProcesal,
+  RadiografiaActuacionIA,
+  RadiografiaPlazoSugerido,
   RolParteExpediente,
+  TipoActuacionExpediente,
   TipoJuicioExpediente,
   TipoPlazoProcesal,
 } from '../types';
@@ -51,9 +60,15 @@ import {
   MemoriaDocumentoEscritoPayload,
   redactarEscritoJudicialConIA,
 } from '../services/gemini';
-import { auth, db } from '../services/auth';
+import { auth, db, storage } from '../services/auth';
 import { incrementarUsoIA } from '../services/firestore';
 import { ParteSecretariaModal, ParteSecretariaMode } from './ParteSecretariaModal';
+import {
+  AbogadoExpedienteDetail,
+  FUEROS_EXPEDIENTE,
+  resolveFueroExpediente,
+  TIPOS_ACTUACION,
+} from './AbogadoExpedienteDetail';
 import {
   DEFAULT_SECRETARIA_SCHEDULE,
   fetchConnectedWorkspaceWhatsApp,
@@ -160,6 +175,19 @@ const formatDateShort = (isoDate: string): string => {
   const [y, m, d] = isoDate.slice(0, 10).split('-');
   return `${d}/${m}/${y}`;
 };
+
+const sanitizeModalFileName = (name: string): string =>
+  String(name || 'actuacion')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .slice(0, 80);
+
+const readFileAsDataUrl = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('No se pudo leer el archivo seleccionado.'));
+    reader.readAsDataURL(file);
+  });
 
 const readFileAsBase64 = (file: File): Promise<{ base64: string; mimeType: string }> =>
   new Promise((resolve, reject) => {
@@ -586,6 +614,10 @@ const mapFirestoreDocToExpediente = (raw: any, docId: string): Expediente => {
   const ultimoAnalisisIA =
     src.ultimoAnalisisIA && typeof src.ultimoAnalisisIA === 'object' ? src.ultimoAnalisisIA : null;
   const rolParte = src.rolParte ? normalizeRolParte(String(src.rolParte)) : 'Actor / Demandante';
+  const rawFuero = String(src.fuero || '').trim();
+  const fuero = FUEROS_EXPEDIENTE.includes(rawFuero as FueroExpediente)
+    ? (rawFuero as FueroExpediente)
+    : undefined;
 
   return {
     id: String(src.id || docId).trim() || docId,
@@ -593,8 +625,9 @@ const mapFirestoreDocToExpediente = (raw: any, docId: string): Expediente => {
     ownedByWorkspace: rawOwnedByWorkspace || rawUserId,
     caratula: String(src.caratula || '').trim() || 'Expediente sin carátula',
     nroExpediente: String(src.nroExpediente || '').trim(),
-    anio: String(src.anio || new Date().getFullYear()).trim(),
+    anio: src.anio !== undefined ? String(src.anio).trim() : String(new Date().getFullYear()),
     juzgado: String(src.juzgado || '').trim(),
+    ...(fuero ? { fuero } : {}),
     tipoJuicio,
     rolParte,
     estado,
@@ -918,6 +951,8 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterEstado, setFilterEstado] = useState<string>('TODOS');
   const [filterTipo, setFilterTipo] = useState<string>('TODOS');
+  const [filterFuero, setFilterFuero] = useState<string>('TODOS');
+  const [sortBy, setSortBy] = useState<'proximo_vencimiento' | 'mas_recientes'>('proximo_vencimiento');
   const [selectedExpId, setSelectedExpId] = useState<string | null>(null);
   const [showUpcomingAll, setShowUpcomingAll] = useState(false);
   const [kpiModalCategory, setKpiModalCategory] = useState<'activas' | 'criticos' | 'proximos' | 'cumplidas' | null>(null);
@@ -931,8 +966,9 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
   const [nroExpediente, setNroExpediente] = useState('');
   const [anio, setAnio] = useState(String(new Date().getFullYear()));
   const [juzgado, setJuzgado] = useState('');
-  const [tipoJuicio, setTipoJuicio] = useState<TipoJuicioExpediente>('Ordinario');
-  const [rolParte, setRolParte] = useState<RolParteExpediente>('Demandado');
+  const [fuero, setFuero] = useState<FueroExpediente | ''>('Civil');
+  const [tipoJuicio, setTipoJuicio] = useState<TipoJuicioExpediente | ''>('Ordinario');
+  const [rolParte, setRolParte] = useState<RolParteExpediente | ''>('Demandado');
   const [estado, setEstado] = useState<EstadoExpediente>('En trámite');
   const [clienteNombre, setClienteNombre] = useState('');
   const [clienteId, setClienteId] = useState('');
@@ -942,12 +978,22 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
   const [draftHistorialDocumentos, setDraftHistorialDocumentos] = useState<ExpedienteDocumentoMemoria[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [modalAnalysisError, setModalAnalysisError] = useState<string | null>(null);
 
   // Análisis PDF con IA (dentro del modal o directo sobre un expediente abierto)
   const [analyzingTargetId, setAnalyzingTargetId] = useState<string | null>(null); // 'modal' | expediente.id
   const [pendingAnalysisPreview, setPendingAnalysisPreview] = useState<{
     target: 'modal' | string;
     fileName: string;
+    result: ExpedientePdfAnalysisPayload;
+  } | null>(null);
+  const pendingModalPdfRef = useRef<{
+    file: File;
+    dataUrl: string;
+    base64: string;
+    mimeType: string;
+    fileName: string;
+    fileSize: number;
     result: ExpedientePdfAnalysisPayload;
   } | null>(null);
 
@@ -1567,6 +1613,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
     setSearchQuery('');
     setFilterEstado('TODOS');
     setFilterTipo('TODOS');
+    setFilterFuero('TODOS');
     setSelectedExpId(initialSelectedExpedienteId);
     window.setTimeout(() => {
       const targetEl = expedienteCardRefs.current[initialSelectedExpedienteId];
@@ -1685,6 +1732,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
       setSearchQuery('');
       setFilterEstado('TODOS');
       setFilterTipo('TODOS');
+      setFilterFuero('TODOS');
     }
     setSelectedExpId(expId);
     window.setTimeout(() => {
@@ -1700,6 +1748,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
     setSearchQuery('');
     setFilterEstado('TODOS');
     setFilterTipo('TODOS');
+    setFilterFuero('TODOS');
     window.setTimeout(() => {
       expedientesListSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 80);
@@ -1707,30 +1756,58 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
 
   const filteredExpedientes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const getEarliestPendingDays = (item: Expediente): number | null => {
+      let minDays: number | null = null;
+      for (const plazo of item.plazos || []) {
+        if (plazo.completado === true) continue;
+        const dias = calcDaysUntil(plazo.fechaVencimiento);
+        if (dias !== null && (minDays === null || dias < minDays)) {
+          minDays = dias;
+        }
+      }
+      return minDays;
+    };
+
     return [...effectiveExpedientes]
       .filter((exp) => {
         if (exp.anulado === true || exp.eliminado === true) return false;
         const expEstado = exp.estado || 'En trámite';
         const expTipo = exp.tipoJuicio || 'Ordinario';
+        const expFuero = resolveFueroExpediente(exp);
         if (filterEstado !== 'TODOS' && expEstado !== filterEstado) return false;
-        if (filterTipo !== 'TODOS' && expTipo !== filterTipo) return false;
+        if (esAbogado) {
+          if (filterFuero !== 'TODOS' && expFuero !== filterFuero) return false;
+        } else if (filterTipo !== 'TODOS' && expTipo !== filterTipo) {
+          return false;
+        }
         if (!q) return true;
         return (
           (exp.caratula || 'Expediente sin carátula').toLowerCase().includes(q) ||
           (exp.nroExpediente || '').toLowerCase().includes(q) ||
           (exp.juzgado || '').toLowerCase().includes(q) ||
-          (exp.clienteNombre || '').toLowerCase().includes(q)
+          (exp.clienteNombre || '').toLowerCase().includes(q) ||
+          expFuero.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
-  }, [effectiveExpedientes, searchQuery, filterEstado, filterTipo]);
+      .sort((a, b) => {
+        if (esAbogado && sortBy === 'proximo_vencimiento') {
+          const da = getEarliestPendingDays(a);
+          const db = getEarliestPendingDays(b);
+          if (da !== null && db !== null && da !== db) return da - db;
+          if (da !== null && db === null) return -1;
+          if (da === null && db !== null) return 1;
+        }
+        return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+      });
+  }, [effectiveExpedientes, searchQuery, filterEstado, filterTipo, filterFuero, sortBy, esAbogado]);
 
   const resetFormFields = () => {
     setEditingExpediente(null);
     setCaratula('');
     setNroExpediente('');
-    setAnio(String(new Date().getFullYear()));
+    setAnio(esAbogado ? '' : String(new Date().getFullYear()));
     setJuzgado('');
+    setFuero('Civil');
     setTipoJuicio('Ordinario');
     setRolParte('Demandado');
     setEstado('En trámite');
@@ -1741,7 +1818,10 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
     setDraftAnalisisIA(null);
     setDraftHistorialDocumentos([]);
     setPendingAnalysisPreview(null);
+    pendingModalPdfRef.current = null;
     setModalError(null);
+    setModalAnalysisError(null);
+    setAnalyzingTargetId((prev) => (prev === 'modal' ? null : prev));
   };
 
   const openCreateModal = () => {
@@ -1754,11 +1834,15 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
     const freshExp = effectiveExpedientes.find((item) => item.id === exp.id) || exp;
     setErrorBanner(null);
     setModalError(null);
+    setModalAnalysisError(null);
+    setAnalyzingTargetId((prev) => (prev === 'modal' ? null : prev));
+    pendingModalPdfRef.current = null;
     setEditingExpediente(freshExp);
     setCaratula(freshExp.caratula || '');
     setNroExpediente(freshExp.nroExpediente || '');
-    setAnio(freshExp.anio || String(new Date().getFullYear()));
+    setAnio(freshExp.anio || (esAbogado ? '' : String(new Date().getFullYear())));
     setJuzgado(freshExp.juzgado || '');
+    setFuero(resolveFueroExpediente(freshExp));
     setTipoJuicio(freshExp.tipoJuicio || 'Ordinario');
     setRolParte(freshExp.rolParte || 'Demandado');
     setEstado(freshExp.estado || 'En trámite');
@@ -1837,12 +1921,30 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
           })
       : [];
 
+    const rawFechaNotif = String(raw.fechaNotificacion || '').trim();
+    const validFechaNotif = /^\d{4}-\d{2}-\d{2}/.test(rawFechaNotif) ? rawFechaNotif.slice(0, 10) : '';
+
     return {
       ...raw,
       caratula: limpiarLatexJuridico(String(raw.caratula || '')).trim(),
       nroExpediente: limpiarLatexJuridico(String(raw.nroExpediente || '')).trim(),
       anio: String(raw.anio || '').trim(),
       juzgado: limpiarLatexJuridico(String(raw.juzgado || '')).trim(),
+      fuero: String(raw.fuero || '').trim(),
+      tipoJuicio: String(raw.tipoJuicio || '').trim(),
+      rolParteSugerido: String(raw.rolParteSugerido || '').trim(),
+      clienteNombre: limpiarLatexJuridico(String(raw.clienteNombre || '')).trim(),
+      tipoActuacion: String(raw.tipoActuacion || '').trim(),
+      fechaNotificacion: validFechaNotif,
+      puntosFuertes: Array.isArray(raw.puntosFuertes)
+        ? raw.puntosFuertes.map((item) => limpiarLatexJuridico(String(item || '')).trim()).filter(Boolean)
+        : [],
+      falenciasContraparte: Array.isArray(raw.falenciasContraparte)
+        ? raw.falenciasContraparte.map((item) => limpiarLatexJuridico(String(item || '')).trim()).filter(Boolean)
+        : [],
+      notasEstrategicas: raw.notasEstrategicas
+        ? limpiarLatexJuridico(String(raw.notasEstrategicas)).trim()
+        : '',
       resumenHechos: limpiarLatexJuridico(String(raw.resumenHechos || '')).trim(),
       fundamentoCPC: raw.fundamentoCPC ? limpiarLatexJuridico(String(raw.fundamentoCPC)).trim() : '',
       plazoPrincipal: cleanPlazo,
@@ -1850,16 +1952,165 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
     };
   };
 
+  const resolveFueroFromAbogadoAnalysis = (res: ExpedientePdfAnalysisPayload): FueroExpediente | '' => {
+    const rawFuero = String(res.fuero || '').trim().toLowerCase();
+    const directMatch = FUEROS_EXPEDIENTE.find((f) => f.toLowerCase() === rawFuero);
+    if (directMatch) return directMatch;
+
+    const juzNorm = String(res.juzgado || '').toLowerCase();
+    const tipoNorm = String(res.tipoJuicio || '').toLowerCase();
+    if (juzNorm.includes('contencioso') || juzNorm.includes('cuentas')) return 'Contencioso';
+    if (tipoNorm.includes('penal') || juzNorm.includes('penal') || juzNorm.includes('fiscal')) return 'Penal';
+    if (tipoNorm.includes('laboral') || juzNorm.includes('laboral')) return 'Laboral';
+    if (
+      tipoNorm.includes('niñez') ||
+      tipoNorm.includes('ninez') ||
+      juzNorm.includes('niñez') ||
+      juzNorm.includes('ninez')
+    ) {
+      return 'Niñez';
+    }
+    if (
+      juzNorm.includes('civil') ||
+      juzNorm.includes('comercial') ||
+      juzNorm.includes('paz') ||
+      tipoNorm.includes('ordinario') ||
+      tipoNorm.includes('ejecutivo') ||
+      tipoNorm.includes('sucesor')
+    ) {
+      return 'Civil';
+    }
+    return '';
+  };
+
   const handleAnalyzePdfFile = async (file: File, target: 'modal' | Expediente) => {
     setErrorBanner(null);
-    if (target === 'modal') setModalError(null);
+    if (target === 'modal') {
+      setModalError(null);
+      setModalAnalysisError(null);
+    }
     const targetId = target === 'modal' ? 'modal' : target.id;
     setAnalyzingTargetId(targetId);
+
+    const MODAL_TIMEOUT_MS = 35000;
+    const MAX_MODAL_DIRECT_BYTES = Math.floor(2.5 * 1024 * 1024);
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
     try {
+      if (esAbogado && target === 'modal') {
+        if (file.size > MAX_MODAL_DIRECT_BYTES) {
+          throw new Error(
+            'El archivo supera el máximo de 2.5 MB para análisis rápido. Comprimilo o subí las fojas clave.'
+          );
+        }
+
+        const dataUrlFull = await readFileAsDataUrl(file);
+        const commaIdx = dataUrlFull.indexOf(',');
+        const base64 = commaIdx !== -1 ? dataUrlFull.slice(commaIdx + 1) : dataUrlFull;
+        if (!base64) {
+          throw new Error('No se pudo leer el contenido del archivo.');
+        }
+        const mimeType =
+          file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+
+        const analysisPromise = analyzeExpedientePdf(base64, mimeType, {
+          fileName: file.name,
+          rolParteHint: editingExpediente && rolParte ? rolParte : undefined,
+          esAbogado: true,
+          timeoutMs: MODAL_TIMEOUT_MS,
+        });
+
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutTimer = setTimeout(() => {
+            reject(
+              new Error('Tiempo de espera agotado (35s). El análisis con Gemini no respondió a tiempo.')
+            );
+          }, MODAL_TIMEOUT_MS);
+        });
+
+        const rawResult = await Promise.race([analysisPromise, timeoutPromise]);
+        const result = sanitizeAnalysisPayloadForAbogado(rawResult);
+
+        pendingModalPdfRef.current = {
+          file,
+          dataUrl: dataUrlFull,
+          base64,
+          mimeType,
+          fileName: file.name,
+          fileSize: file.size,
+          result,
+        };
+
+        // Autorrelleno automático e inmediato de todos los inputs del formulario (vacío si no consta)
+        const extractedTipo = String(result.tipoJuicio || '').trim();
+        const resolvedTipo: TipoJuicioExpediente | '' = extractedTipo
+          ? normalizeTipoJuicio(extractedTipo)
+          : '';
+        const extractedRol = String(result.rolParteSugerido || '').trim();
+        const resolvedRol: RolParteExpediente | '' = extractedRol
+          ? normalizeRolParte(extractedRol)
+          : '';
+        const resolvedFuero = resolveFueroFromAbogadoAnalysis(result);
+        const extractedCliente = String(result.clienteNombre || '').trim();
+        const matchedPersona = extractedCliente
+          ? personas.find((p) => {
+              const fullName = (
+                p.nombre_o_razon_social || `${p.nombre} ${p.apellido || ''}`.trim()
+              ).toLowerCase();
+              return fullName === extractedCliente.toLowerCase();
+            })
+          : undefined;
+        const notesParts = [
+          result.notasEstrategicas || result.resumenHechos || '',
+          result.fundamentoCPC ? `Base legal: ${result.fundamentoCPC}` : '',
+        ].filter(Boolean);
+
+        setCaratula(result.caratula || '');
+        setNroExpediente(result.nroExpediente || '');
+        setAnio(result.anio || '');
+        setJuzgado(result.juzgado || '');
+        setFuero(resolvedFuero);
+        setTipoJuicio(resolvedTipo);
+        setRolParte(resolvedRol);
+        setEstado(resolvedRol === 'Demandado' ? 'Pendiente de contestación' : 'En trámite');
+        setClienteNombre(extractedCliente);
+        setClienteId(matchedPersona ? matchedPersona.id : '');
+        setNotas(notesParts.join('\n\n'));
+
+        const suggestedPlazos = buildPlazosFromAnalysis(result);
+        const analisisObj: ExpedienteAnalisisIA = {
+          caratula: result.caratula,
+          nroExpediente: result.nroExpediente,
+          anio: result.anio,
+          juzgado: result.juzgado,
+          tipoJuicio: resolvedTipo || 'Otro',
+          rolParteSugerido: resolvedRol || 'Actor / Demandante',
+          resumenHechos: result.resumenHechos,
+          fundamentoCPC: result.fundamentoCPC,
+          plazoPrincipal: result.plazoPrincipal,
+          impulsosSugeridos: result.impulsosSugeridos,
+          analizadoAt: new Date().toISOString(),
+          archivoNombre: file.name,
+        };
+        setDraftPlazos(suggestedPlazos);
+        setDraftAnalisisIA(analisisObj);
+        setDraftHistorialDocumentos(
+          appendAnalisisToHistorial([], null, analisisObj, resolvedRol || 'Actor / Demandante')
+        );
+
+        setPendingAnalysisPreview({
+          target: targetId,
+          fileName: file.name,
+          result,
+        });
+        void incrementarUsoIA(currentUser?.uid || userData?.uid);
+        return;
+      }
+
       const { base64, mimeType } = await readFileAsBase64(file);
       const rawResult = await analyzeExpedientePdf(base64, mimeType, {
         fileName: file.name,
-        rolParteHint: target === 'modal' ? rolParte : target.rolParte,
+        rolParteHint: target === 'modal' ? rolParte || undefined : target.rolParte,
         esAbogado,
       });
       const result = esAbogado ? sanitizeAnalysisPayloadForAbogado(rawResult) : rawResult;
@@ -1870,13 +2121,20 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
       });
       void incrementarUsoIA(currentUser?.uid || userData?.uid);
     } catch (err: any) {
-      const errMsg = err?.message || 'No se pudo analizar el documento PDF.';
+      const errMsg =
+        typeof err?.message === 'string' && err.message.trim()
+          ? err.message.trim()
+          : 'No se pudo analizar el documento PDF. Intentá nuevamente.';
       if (target === 'modal') {
+        setModalAnalysisError(errMsg);
         setModalError(errMsg);
       } else {
         setErrorBanner(errMsg);
       }
     } finally {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+      }
       setAnalyzingTargetId(null);
     }
   };
@@ -2286,6 +2544,196 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
     };
   };
 
+  const inferTipoActuacionFromModalResult = (
+    res: ExpedientePdfAnalysisPayload,
+    fileName: string
+  ): TipoActuacionExpediente => {
+    const rawTipo = String(res.tipoActuacion || '').trim();
+    const matched = TIPOS_ACTUACION.find((t) => t.toLowerCase() === rawTipo.toLowerCase());
+    if (matched) return matched;
+    const text = `${res.resumenHechos || ''} ${fileName}`.toLowerCase();
+    if (text.includes('carpeta fiscal') || text.includes('fiscalía') || text.includes('fiscalia')) return 'Carpeta Fiscal';
+    if (text.includes('sentencia') || text.includes('a.i.') || text.includes('auto interlocutorio')) return 'Sentencia';
+    if (text.includes('contestación') || text.includes('contestacion')) return 'Contestación';
+    if (text.includes('providencia') || text.includes('cédula') || text.includes('cedula')) return 'Providencia';
+    if (text.includes('demanda')) return 'Demanda';
+    return 'Otro';
+  };
+
+  const persistModalPdfToBovedaAndChat = async (params: {
+    expediente: Expediente;
+    pendingPdf: {
+      file: File;
+      dataUrl: string;
+      base64: string;
+      mimeType: string;
+      fileName: string;
+      fileSize: number;
+      result: ExpedientePdfAnalysisPayload;
+    };
+    activeUid: string;
+    activeWorkspace: string;
+  }) => {
+    const { expediente: savedExp, pendingPdf, activeUid, activeWorkspace } = params;
+    const { file, dataUrl, mimeType, fileName, fileSize, result } = pendingPdf;
+    const actId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const todayIso = getTodayIsoAsuncion();
+    const detectedTipo = inferTipoActuacionFromModalResult(result, fileName);
+    const detectedFecha =
+      result.fechaNotificacion && /^\d{4}-\d{2}-\d{2}$/.test(result.fechaNotificacion)
+        ? result.fechaNotificacion
+        : todayIso;
+
+    const cleanResumen = String(result.resumenHechos || '').trim();
+    const firstSentence = cleanResumen.split(/(?<=[.!?])\s+/)[0] || cleanResumen;
+    const detectedNotaResumen =
+      (firstSentence.length > 220 ? `${firstSentence.slice(0, 217)}...` : firstSentence) ||
+      `${detectedTipo} incorporada al registrar el expediente`;
+
+    const plazoSugerido: RadiografiaPlazoSugerido | null =
+      result.plazoPrincipal && !isInvalidPlazoForAbogado(result.plazoPrincipal, todayIso)
+        ? {
+            aplicaPlazo: true,
+            dias: Math.max(1, Number(result.plazoPrincipal.diasPlazo) || 1),
+            descripcion: result.plazoPrincipal.titulo,
+            titulo: result.plazoPrincipal.titulo,
+            diasPlazo: Math.max(1, Number(result.plazoPrincipal.diasPlazo) || 1),
+            tipoComputo: 'habiles',
+            fechaVencimiento: result.plazoPrincipal.fechaVencimiento,
+            fundamentoLegal: result.fundamentoCPC || '',
+          }
+        : null;
+
+    const puntosFuertes = Array.isArray(result.puntosFuertes) ? result.puntosFuertes.filter(Boolean) : [];
+    const falenciasContraparte = Array.isArray(result.falenciasContraparte)
+      ? result.falenciasContraparte.filter(Boolean)
+      : [];
+
+    const radiografiaPayload: RadiografiaActuacionIA = {
+      tipoActuacion: detectedTipo,
+      fechaNotificacion: detectedFecha,
+      notaResumen: detectedNotaResumen,
+      resumenEjecutivo: cleanResumen || detectedNotaResumen,
+      puntosFuertes,
+      puntosFortaleza: puntosFuertes,
+      falenciasContraparte,
+      plazoSugerido,
+      generadaAt: savedExp.createdAt || new Date().toISOString(),
+    };
+
+    const inlineFallbackUrl = fileSize <= 450 * 1024 ? dataUrl : '';
+    const actPayload: ActuacionExpediente = {
+      id: actId,
+      expedienteId: savedExp.id,
+      userId: activeUid,
+      ownedByWorkspace: activeWorkspace,
+      tipoActuacion: detectedTipo,
+      fechaNotificacion: detectedFecha,
+      nota: detectedNotaResumen,
+      notaResumen: detectedNotaResumen,
+      archivoNombre: fileName,
+      archivoTipo: mimeType,
+      archivoSize: fileSize,
+      archivoUrl: inlineFallbackUrl,
+      storagePath: '',
+      almacenamiento: inlineFallbackUrl ? 'firestore_ref' : 'referencia',
+      radiografiaIA: radiografiaPayload,
+      estadoAnalisis: 'completado',
+      radiografiaEstado: 'completada',
+      errorAnalisis: '',
+      radiografiaError: '',
+      createdAt: savedExp.createdAt || new Date().toISOString(),
+      updatedAt: savedExp.updatedAt || new Date().toISOString(),
+    };
+
+    try {
+      await setDoc(doc(db, 'expedientes', savedExp.id, 'actuaciones', actId), {
+        ...actPayload,
+        createdAtServer: serverTimestamp(),
+      });
+
+      const safeName = sanitizeModalFileName(fileName);
+      const pathStorage = `expedientes/${savedExp.id}/actuaciones/${actId}_${safeName}`;
+      void (async () => {
+        let storageTimer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const fileRef = storageRef(storage, pathStorage);
+          const uploadPromise = (async () => {
+            await uploadBytes(fileRef, file, { contentType: mimeType });
+            return await getDownloadURL(fileRef);
+          })();
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            storageTimer = setTimeout(() => reject(new Error('Storage timeout (15s)')), 15000);
+          });
+          const downloadUrl = await Promise.race([uploadPromise, timeoutPromise]);
+          await updateDoc(doc(db, 'expedientes', savedExp.id, 'actuaciones', actId), {
+            archivoUrl: downloadUrl,
+            storagePath: pathStorage,
+            almacenamiento: 'firebase_storage',
+            updatedAt: new Date().toISOString(),
+          });
+        } catch (storageErr) {
+          console.warn('[ExpedientesTab] Storage no disponible/lento, se mantiene referencia local:', storageErr);
+        } finally {
+          if (storageTimer) clearTimeout(storageTimer);
+        }
+      })();
+    } catch (bovedaErr) {
+      console.warn('[ExpedientesTab] No se pudo guardar la actuación inicial en Bóveda:', bovedaErr);
+    }
+
+    try {
+      const effectiveFueroLabel = savedExp.fuero || resolveFueroExpediente(savedExp);
+      const plazoLinea = plazoSugerido
+        ? `**Plazo procesal (${effectiveFueroLabel}):** ${plazoSugerido.diasPlazo} días hábiles — ${plazoSugerido.titulo}. Vence el **${formatDateShort(plazoSugerido.fechaVencimiento)}**${plazoSugerido.fundamentoLegal ? ` (${plazoSugerido.fundamentoLegal})` : ''}.`
+        : `**Plazo procesal (${effectiveFueroLabel}):** Sin plazo perentorio automático detectado en esta actuación.`;
+
+      const falenciasList = falenciasContraparte.slice(0, 3);
+      const falenciasBloque =
+        falenciasList.length > 0
+          ? `**Principales falencias encontradas:**\n${falenciasList.map((f) => `- ${f}`).join('\n')}`
+          : '**Principales falencias encontradas:** Sin falencias procesales relevantes detectadas en este documento.';
+
+      const proximoPaso = plazoSugerido
+        ? `Controlar el vencimiento en el Cronograma (${formatDateShort(plazoSugerido.fechaVencimiento)}) y preparar ${
+            detectedTipo === 'Demanda'
+              ? 'la contestación o excepciones pertinentes'
+              : detectedTipo === 'Sentencia'
+                ? 'el análisis de aclaratoria o recurso de apelación'
+                : 'el escrito procesal correspondiente'
+          }. Si querés, pedime "Redactar borrador de escrito".`
+        : `Revisar la Radiografía en la Bóveda y definir si corresponde impulsar el trámite o incorporar nuevas actuaciones.`;
+
+      const autoChatContent = [
+        `**Actuación inicial incorporada a la Bóveda:** ${detectedTipo} (${fileName}) · Notificación: ${formatDateShort(detectedFecha)}`,
+        detectedNotaResumen ? `**Síntesis:** ${detectedNotaResumen}` : '',
+        plazoLinea,
+        falenciasBloque,
+        `**Próximo paso recomendado:** ${proximoPaso}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const autoMsgId = `msg-auto-${actId}-${Date.now()}`;
+      const autoMsgPayload: ChatExpedienteMessage = {
+        id: autoMsgId,
+        expedienteId: savedExp.id,
+        userId: activeUid,
+        ownedByWorkspace: activeWorkspace,
+        role: 'assistant',
+        content: autoChatContent,
+        createdAt: new Date().toISOString(),
+      };
+
+      await setDoc(doc(db, 'expedientes', savedExp.id, 'chat', autoMsgId), {
+        ...autoMsgPayload,
+        createdAtServer: serverTimestamp(),
+      });
+    } catch (chatErr) {
+      console.warn('[ExpedientesTab] No se pudo guardar el aviso inicial en el Chat:', chatErr);
+    }
+  };
+
   const handleSubmitExpediente = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
@@ -2343,7 +2791,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
             ? draftHistorialDocumentos
             : editingExpediente?.historialDocumentos,
           sanitizedUltimoAnalisis,
-          rolParte
+          rolParte || 'Actor / Demandante'
         )
       : editingExpediente?.historialDocumentos;
 
@@ -2353,10 +2801,11 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
       ownedByWorkspace: resolvedWorkspaceId || resolvedUserId,
       caratula: caratula.trim(),
       nroExpediente: (nroExpediente || '').trim(),
-      anio: (anio || '').trim() || String(new Date().getFullYear()),
+      anio: esAbogado ? (anio || '').trim() : (anio || '').trim() || String(new Date().getFullYear()),
       juzgado: (juzgado || '').trim(),
-      tipoJuicio: tipoJuicio || 'Ordinario',
-      rolParte: rolParte || 'Demandado',
+      ...(esAbogado && fuero ? { fuero } : {}),
+      tipoJuicio: (tipoJuicio || 'Otro') as TipoJuicioExpediente,
+      rolParte: (rolParte || 'Tercero') as RolParteExpediente,
       estado: estado || 'En trámite',
       plazos: sanitizePlazosList(draftPlazos),
       ultimoAnalisisIA: sanitizedUltimoAnalisis,
@@ -2381,6 +2830,8 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
           'Usuario'
       ),
     };
+
+    const pendingPdfToAttach = esAbogado ? pendingModalPdfRef.current : null;
 
     const applyLocalSaveState = () => {
       docIdByExpIdRef.current.set(expToSave.id, resolvedDocId);
@@ -2411,8 +2862,8 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
     try {
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutId = window.setTimeout(() => {
-          reject(new Error('Tiempo de espera agotado al conectar con Firestore (8s). Verifica tu conexión e intenta nuevamente.'));
-        }, 8000);
+          reject(new Error('Tiempo de espera agotado al conectar con Firestore (12s). Verifica tu conexión e intenta nuevamente.'));
+        }, 12000);
       });
 
       const persistEditOrCreate = async () => {
@@ -2431,9 +2882,18 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
           } catch {
             // El documento ya fue persistido directamente en expedientes/{id}
           }
-          return;
+        } else {
+          await onSaveExpediente(expToSave);
         }
-        await onSaveExpediente(expToSave);
+
+        if (esAbogado && pendingPdfToAttach && resolvedUserId) {
+          await persistModalPdfToBovedaAndChat({
+            expediente: expToSave,
+            pendingPdf: pendingPdfToAttach,
+            activeUid: resolvedUserId,
+            activeWorkspace: resolvedWorkspaceId || resolvedUserId,
+          });
+        }
       };
 
       await Promise.race([persistEditOrCreate(), timeoutPromise]);
@@ -2445,7 +2905,13 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
       setModalOpen(false);
       resetFormFields();
       setSelectedExpId(expToSave.id);
-      showToastSuccess(wasEditing ? 'Expediente actualizado correctamente.' : 'Expediente registrado correctamente.');
+      showToastSuccess(
+        wasEditing
+          ? 'Expediente actualizado correctamente.'
+          : pendingPdfToAttach
+            ? 'Expediente registrado con actuación en Bóveda y aviso en Chat.'
+            : 'Expediente registrado correctamente.'
+      );
     } catch (err: any) {
       console.error('Error guardando expediente en Firestore:', err);
       const code = String(err?.code || '').toLowerCase();
@@ -2889,6 +3355,123 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
     }
   };
 
+  const handleAddPlazoFromAbogadoDetail = async (
+    exp: Expediente,
+    payload: {
+      titulo: string;
+      fechaVencimiento: string;
+      diasPlazo: number;
+      tipo: TipoPlazoProcesal;
+    }
+  ): Promise<boolean> => {
+    if (isSoftBlocked) {
+      setErrorBanner('Plan expirado: modo solo lectura activado.');
+      return false;
+    }
+    if (!payload.titulo.trim() || !payload.fechaVencimiento) {
+      setErrorBanner('Completa el título y la fecha de vencimiento del plazo.');
+      return false;
+    }
+    const resolvedWorkspaceId =
+      pickNonEmptyOwnerId(
+        exp.ownedByWorkspace,
+        workspaceId,
+        wsId,
+        currentUser?.uid,
+        userData?.uid,
+        auth?.currentUser?.uid,
+        exp.userId
+      ) || storageUid;
+    const resolvedUserId =
+      pickNonEmptyOwnerId(
+        exp.userId,
+        auth?.currentUser?.uid,
+        currentUser?.uid,
+        userData?.uid,
+        resolvedWorkspaceId
+      ) || resolvedWorkspaceId;
+
+    const nuevo: PlazoProcesal = {
+      id: `plazo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      titulo: payload.titulo.trim(),
+      fechaVencimiento: payload.fechaVencimiento,
+      diasPlazo: Math.max(0, Number(payload.diasPlazo) || 0),
+      completado: false,
+      completadoEn: null,
+      tipo: payload.tipo,
+    };
+    const updatedExp: Expediente = {
+      ...exp,
+      userId: resolvedUserId,
+      ownedByWorkspace: resolvedWorkspaceId || resolvedUserId,
+      plazos: [...(exp.plazos || []), nuevo],
+      updatedAt: new Date().toISOString(),
+    };
+    persistLocalExpedienteOverride(updatedExp, exp.id);
+    setLiveExpedientes((prev) =>
+      prev.map((item) => (item.id === updatedExp.id ? updatedExp : item))
+    );
+    try {
+      await onSaveExpediente(updatedExp);
+      showToastSuccess('Plazo procesal agregado al cronograma.');
+      return true;
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      const rawMsg = String(err?.message || '').toLowerCase();
+      if (code.includes('permission') || rawMsg.includes('permission') || rawMsg.includes('insufficient')) {
+        showToastSuccess('Plazo procesal agregado en tu vista local.');
+        return true;
+      }
+      setErrorBanner(err?.message || 'No se pudo agregar el plazo procesal.');
+      return false;
+    }
+  };
+
+  const handleUpdateFueroAbogado = async (exp: Expediente, nextFuero: FueroExpediente) => {
+    if (!esAbogado || isSoftBlocked) return;
+    const resolvedWorkspaceId =
+      pickNonEmptyOwnerId(
+        exp.ownedByWorkspace,
+        workspaceId,
+        wsId,
+        currentUser?.uid,
+        userData?.uid,
+        auth?.currentUser?.uid,
+        exp.userId
+      ) || storageUid;
+    const resolvedUserId =
+      pickNonEmptyOwnerId(
+        exp.userId,
+        auth?.currentUser?.uid,
+        currentUser?.uid,
+        userData?.uid,
+        resolvedWorkspaceId
+      ) || resolvedWorkspaceId;
+    const updatedExp: Expediente = {
+      ...exp,
+      userId: resolvedUserId,
+      ownedByWorkspace: resolvedWorkspaceId || resolvedUserId,
+      fuero: nextFuero,
+      updatedAt: new Date().toISOString(),
+    };
+    persistLocalExpedienteOverride(updatedExp, exp.id);
+    setLiveExpedientes((prev) =>
+      prev.map((item) => (item.id === updatedExp.id ? updatedExp : item))
+    );
+    try {
+      await onSaveExpediente(updatedExp);
+      showToastSuccess(`Fuero actualizado a ${nextFuero}.`);
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      const rawMsg = String(err?.message || '').toLowerCase();
+      if (code.includes('permission') || rawMsg.includes('permission') || rawMsg.includes('insufficient')) {
+        showToastSuccess(`Fuero actualizado localmente a ${nextFuero}.`);
+      } else {
+        setErrorBanner(err?.message || 'No se pudo actualizar el fuero del expediente.');
+      }
+    }
+  };
+
   const handleDeletePlazoInline = async (exp: Expediente, plazoId: string) => {
     if (isSoftBlocked) return;
     const resolvedWorkspaceId =
@@ -3118,6 +3701,18 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
   };
 
   const getDeadlineBadgeStyle = (dias: number | null, completado: boolean) => {
+    if (esAbogado) {
+      if (completado) {
+        return 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+      }
+      if (dias !== null && dias <= 3) {
+        return 'bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/70';
+      }
+      if (dias !== null && dias <= 7) {
+        return 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/70';
+      }
+      return 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+    }
     if (completado) {
       return 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700/60';
     }
@@ -3159,49 +3754,96 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
       />
 
       {/* Cabecera principal */}
-      <div className="bg-white dark:bg-[#121824]/90 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg p-2 shrink-0">
-            <Briefcase className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-white tracking-tight truncate">
-              Gestión de Expedientes y Plazos Procesales
+      {esAbogado ? (
+        <div className="bg-white dark:bg-[#121824]/95 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white tracking-tight truncate">
+              Expedientes Judiciales
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {esAbogado
-                ? 'Control de causas judiciales, análisis con IA de documentos, PDFs o fotos, vencimientos e impulsos procesales para '
-                : 'Control de causas judiciales, análisis de demandas/cédulas PDF, vencimientos e impulsos procesales para '}
-              <span className="text-slate-700 dark:text-slate-200 font-medium">{estudioNombre}</span>.
-            </p>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+              {activeCasesCount} {activeCasesCount === 1 ? 'activo' : 'activos'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                setParteModalTarget({
+                  expediente: upcomingDeadlines[0]?.expediente || activeExpedientes[0] || null,
+                  plazo: upcomingDeadlines[0]?.plazo || null,
+                  isScheduledTrigger: false,
+                  mode: 'general',
+                })
+              }
+              className="h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Configurar Secretaría O.L.G.A. y avisos por WhatsApp"
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  secretariaSchedule.recordatorioActivo
+                    ? 'bg-emerald-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+                aria-hidden="true"
+              />
+              <span>Secretaría WA</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isSoftBlocked}
+              onClick={openCreateModal}
+              className="h-9 px-3.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Nuevo Expediente</span>
+            </button>
           </div>
         </div>
+      ) : (
+        <div className="bg-white dark:bg-[#121824]/90 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg p-2 shrink-0">
+              <Briefcase className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-white tracking-tight truncate">
+                Gestión de Expedientes y Plazos Procesales
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Control de causas judiciales, análisis de demandas/cédulas PDF, vencimientos e impulsos procesales para{' '}
+                <span className="text-slate-700 dark:text-slate-200 font-medium">{estudioNombre}</span>.
+              </p>
+            </div>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={isSoftBlocked}
-            onClick={() => {
-              openCreateModal();
-              window.setTimeout(() => modalPdfInputRef.current?.click(), 120);
-            }}
-            className="h-9 px-3.5 text-xs font-medium rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-slate-600" />
-            <span>{esAbogado ? 'Analizar Documento / PDF / Foto' : 'Analizar Demanda PDF'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isSoftBlocked}
+              onClick={() => {
+                openCreateModal();
+                window.setTimeout(() => modalPdfInputRef.current?.click(), 120);
+              }}
+              className="h-9 px-3.5 text-xs font-medium rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-slate-600" />
+              <span>Analizar Demanda PDF</span>
+            </button>
 
-          <button
-            type="button"
-            disabled={isSoftBlocked}
-            onClick={openCreateModal}
-            className="h-9 px-3.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Nuevo Expediente</span>
-          </button>
+            <button
+              type="button"
+              disabled={isSoftBlocked}
+              onClick={openCreateModal}
+              className="h-9 px-3.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Nuevo Expediente</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Banners de estado */}
       {errorBanner && (
@@ -3236,276 +3878,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
         </div>
       )}
 
-      {/* Barra Secretaría O.L.G.A. — Llave ON/OFF + WhatsApp vinculado automático + Programación (EXCLUSIVO ABOGADOS) */}
-      {esAbogado && (
-        <div className={`rounded-2xl border p-3.5 md:px-5 space-y-3 ${cardSurfaceCls}`}>
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-start sm:items-center gap-3 min-w-0">
-              <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                  secretariaSchedule.recordatorioActivo
-                    ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Smartphone className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white">
-                    Secretaría O.L.G.A. • WhatsApp propio
-                  </span>
 
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={secretariaSchedule.recordatorioActivo}
-                    onClick={() => void handleToggleSecretariaActivoInline()}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border transition-colors cursor-pointer ${
-                      secretariaSchedule.recordatorioActivo
-                        ? 'bg-emerald-600 text-white border-emerald-500'
-                        : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                    }`}
-                    title={
-                      secretariaSchedule.recordatorioActivo
-                        ? 'Avisos automáticos activados (clic para pausar)'
-                        : 'Avisos automáticos pausados (clic para activar)'
-                    }
-                  >
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        secretariaSchedule.recordatorioActivo ? 'bg-white' : 'bg-slate-400'
-                      }`}
-                    />
-                    <span>{secretariaSchedule.recordatorioActivo ? 'ON • Activa' : 'OFF • Inactiva'}</span>
-                  </button>
-
-                  {waResolution.effectivePhone ? (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                      {waResolution.source === 'connected'
-                        ? `Vinculado: ${formatAbogadoWhatsAppDisplay(waResolution.effectivePhone)}`
-                        : waResolution.source === 'custom'
-                          ? `Otro número: ${formatAbogadoWhatsAppDisplay(waResolution.effectivePhone)}`
-                          : `Perfil: ${formatAbogadoWhatsAppDisplay(waResolution.effectivePhone)}`}
-                    </span>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                      Sin número vinculado
-                    </span>
-                  )}
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-950/70 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                    {formatSecretariaScheduleSummary(secretariaSchedule)}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {abogadoWaFeedback ||
-                    scheduleFeedback ||
-                    'Configura tu WhatsApp y horario para recibir el parte de tus causas con enlace directo y recordatorio para revisar y cargar Judisoft.'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {editingAbogadoWa ? (
-                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                  <input
-                    type="tel"
-                    value={abogadoWaDraft}
-                    onChange={(e) => {
-                      setAbogadoWaDraft(e.target.value);
-                      setAbogadoWaFeedback(null);
-                    }}
-                    placeholder="Recibir avisos en otro número (opcional)"
-                    className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-slate-900 dark:text-white outline-none w-56"
-                  />
-                  <button
-                    type="button"
-                    disabled={isSavingAbogadoWa}
-                    onClick={() => void handleSaveAbogadoWaInline()}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    {isSavingAbogadoWa ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Save className="w-3.5 h-3.5" />
-                    )}
-                    <span>Guardar</span>
-                  </button>
-                  {waResolution.customPhone && waResolution.defaultPhone && (
-                    <button
-                      type="button"
-                      disabled={isSavingAbogadoWa}
-                      onClick={() => void handleSaveAbogadoWaInline('')}
-                      className="px-2.5 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-xs font-bold cursor-pointer"
-                    >
-                      Usar vinculado
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingAbogadoWa(false);
-                      setAbogadoWaDraft(
-                        abogadoWaNumber ? formatAbogadoWhatsAppDisplay(abogadoWaNumber) : ''
-                      );
-                    }}
-                    className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold cursor-pointer"
-                  >
-                    Cerrar
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setEditingAbogadoWa(true)}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer transition-colors"
-                >
-                  {waResolution.effectivePhone ? 'Otro número (opcional)' : 'Configurar número'}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setShowScheduleEditor((prev) => !prev)}
-                className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Calendar className="w-3.5 h-3.5" />
-                <span>{showScheduleEditor ? 'Ocultar horario' : 'Programar'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setParteModalTarget({
-                    expediente: upcomingDeadlines[0]?.expediente || activeExpedientes[0] || null,
-                    plazo: upcomingDeadlines[0]?.plazo || null,
-                    isScheduledTrigger: false,
-                    mode: 'urgente',
-                  })
-                }
-                className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black tracking-wide inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
-                title="Ver alerta Foco Urgente del Día (qué hacer, qué proveer y qué presentar)"
-              >
-                <AlertTriangle className="w-3.5 h-3.5" />
-                <span>🚨 Urgente del Día</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setParteModalTarget({
-                    expediente: upcomingDeadlines[0]?.expediente || activeExpedientes[0] || null,
-                    plazo: upcomingDeadlines[0]?.plazo || null,
-                    isScheduledTrigger: false,
-                    mode: 'general',
-                  })
-                }
-                className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black tracking-wide inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
-                title="Generar Parte General Compacto de todas tus causas con plazos pendientes"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                <span>Enviar Parte ahora</span>
-              </button>
-            </div>
-          </div>
-
-          {showScheduleEditor && (
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-              <div>
-                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  Cada cuántos días
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={365}
-                  value={scheduleDraft.frecuenciaDias}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    setScheduleDraft((prev) => ({
-                      ...prev,
-                      frecuenciaDias: Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1,
-                    }));
-                  }}
-                  className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  Hora envío (HH:mm)
-                </label>
-                <input
-                  type="time"
-                  value={scheduleDraft.horaEnvio}
-                  onChange={(e) =>
-                    setScheduleDraft((prev) => ({
-                      ...prev,
-                      horaEnvio: e.target.value || '05:00',
-                    }))
-                  }
-                  className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 pb-1.5">
-                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={scheduleDraft.incluirSabado}
-                    onChange={(e) =>
-                      setScheduleDraft((prev) => ({ ...prev, incluirSabado: e.target.checked }))
-                    }
-                    className="rounded border-slate-300 text-blue-600"
-                  />
-                  <span>Sábados</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={scheduleDraft.incluirDomingo}
-                    onChange={(e) =>
-                      setScheduleDraft((prev) => ({ ...prev, incluirDomingo: e.target.checked }))
-                    }
-                    className="rounded border-slate-300 text-blue-600"
-                  />
-                  <span>Domingos</span>
-                </label>
-              </div>
-
-              <div className="pb-1.5">
-                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={scheduleDraft.recordatorioActivo}
-                    onChange={(e) =>
-                      setScheduleDraft((prev) => ({ ...prev, recordatorioActivo: e.target.checked }))
-                    }
-                    className="rounded border-slate-300 text-emerald-600"
-                  />
-                  <span>Recordatorio activo</span>
-                </label>
-              </div>
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={isSavingSchedule}
-                  onClick={() => void handleSaveScheduleInline()}
-                  className="w-full sm:w-auto px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  {isSavingSchedule ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Bell className="w-3.5 h-3.5" />
-                  )}
-                  <span>Guardar horario</span>
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Previsualización de Análisis PDF cuando se disparó desde una tarjeta */}
       {pendingAnalysisPreview && pendingAnalysisPreview.target !== 'modal' && (
@@ -3649,267 +4022,341 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
         </div>
       )}
 
-      {/* KPIs de Expedientes */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <button
-          type="button"
-          onClick={() => setKpiModalCategory('activas')}
-          className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-blue-400/70 dark:hover:border-blue-500/60 focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${cardSurfaceCls}`}
-        >
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-              Causas Activas
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-              <Scale className="w-4 h-4" />
-            </div>
-          </div>
-          <p className="text-2xl font-black text-slate-900 dark:text-white">{activeCasesCount}</p>
-          <div className="flex items-center justify-between gap-2 mt-0.5">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {effectiveExpedientes.length} totales registradas
-            </p>
-            <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 shrink-0">Ver →</span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setKpiModalCategory('criticos')}
-          className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-red-400/70 dark:hover:border-red-500/60 focus:outline-none focus:ring-2 focus:ring-red-500/40 ${cardSurfaceCls}`}
-        >
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-              Críticos (≤ 3 días)
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center">
-              <AlertTriangle className="w-4 h-4" />
-            </div>
-          </div>
-          <p className={`text-2xl font-black ${urgentCount > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white'}`}>
-            {urgentCount}
-          </p>
-          <div className="flex items-center justify-between gap-2 mt-0.5">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Vencidos o urgentes
-            </p>
-            <span className="text-[10px] font-bold text-red-600 dark:text-red-400 shrink-0">Ver →</span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setKpiModalCategory('proximos')}
-          className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-amber-400/70 dark:hover:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/40 ${cardSurfaceCls}`}
-        >
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-              Próximos (4–7 días)
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-              <CalendarClock className="w-4 h-4" />
-            </div>
-          </div>
-          <p className={`text-2xl font-black ${warningCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-white'}`}>
-            {warningCount}
-          </p>
-          <div className="flex items-center justify-between gap-2 mt-0.5">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Seguimiento cercano
-            </p>
-            <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 shrink-0">Ver →</span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setKpiModalCategory('cumplidas')}
-          className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-emerald-400/70 dark:hover:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${cardSurfaceCls}`}
-        >
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-              Actuaciones Cumplidas
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-              <Gavel className="w-4 h-4" />
-            </div>
-          </div>
-          <p className="text-2xl font-black text-slate-900 dark:text-white">{completedStepsCount}</p>
-          <div className="flex items-center justify-between gap-2 mt-0.5">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Plazos e impulsos cerrados
-            </p>
-            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">Ver →</span>
-          </div>
-        </button>
-      </div>
-
-      {/* Bloque superior: Plazos Próximos a Vencer */}
-      {upcomingDeadlines.length > 0 && (
-        <div className={`rounded-3xl border p-4 md:p-5 shadow-sm ${cardSurfaceCls}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-2.5">
-              <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-                urgentCount > 0
-                  ? 'bg-red-100 dark:bg-red-950/70 text-red-600 dark:text-red-400'
-                  : 'bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400'
-              }`}>
-                <Clock className="w-4 h-4" />
+      {/* KPIs de Expedientes y Plazos Próximos globales (ocultos para Abogado: viven en Tablero Principal / cada expediente) */}
+      {!esAbogado && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <button
+              type="button"
+              onClick={() => setKpiModalCategory('activas')}
+              className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-blue-400/70 dark:hover:border-blue-500/60 focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${cardSurfaceCls}`}
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Causas Activas
+                </span>
+                <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                  <Scale className="w-4 h-4" />
+                </div>
               </div>
-              <div>
-                <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                  Plazos Próximos a Vencer ({upcomingDeadlines.length})
-                </h3>
+              <p className="text-2xl font-black text-slate-900 dark:text-white">{activeCasesCount}</p>
+              <div className="flex items-center justify-between gap-2 mt-0.5">
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Marca un plazo como cumplido o genera el escrito de impulso con IA en un clic.
+                  {effectiveExpedientes.length} totales registradas
                 </p>
+                <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 shrink-0">Ver →</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setKpiModalCategory('criticos')}
+              className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-red-400/70 dark:hover:border-red-500/60 focus:outline-none focus:ring-2 focus:ring-red-500/40 ${cardSurfaceCls}`}
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Críticos (≤ 3 días)
+                </span>
+                <div className="w-8 h-8 rounded-xl bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+              </div>
+              <p className={`text-2xl font-black ${urgentCount > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white'}`}>
+                {urgentCount}
+              </p>
+              <div className="flex items-center justify-between gap-2 mt-0.5">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Vencidos o urgentes
+                </p>
+                <span className="text-[10px] font-bold text-red-600 dark:text-red-400 shrink-0">Ver →</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setKpiModalCategory('proximos')}
+              className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-amber-400/70 dark:hover:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/40 ${cardSurfaceCls}`}
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Próximos (4–7 días)
+                </span>
+                <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                  <CalendarClock className="w-4 h-4" />
+                </div>
+              </div>
+              <p className={`text-2xl font-black ${warningCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-white'}`}>
+                {warningCount}
+              </p>
+              <div className="flex items-center justify-between gap-2 mt-0.5">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Seguimiento cercano
+                </p>
+                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 shrink-0">Ver →</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setKpiModalCategory('cumplidas')}
+              className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-emerald-400/70 dark:hover:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${cardSurfaceCls}`}
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Actuaciones Cumplidas
+                </span>
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <Gavel className="w-4 h-4" />
+                </div>
+              </div>
+              <p className="text-2xl font-black text-slate-900 dark:text-white">{completedStepsCount}</p>
+              <div className="flex items-center justify-between gap-2 mt-0.5">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Plazos e impulsos cerrados
+                </p>
+                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">Ver →</span>
+              </div>
+            </button>
+          </div>
+
+          {upcomingDeadlines.length > 0 && (
+            <div className={`rounded-3xl border p-4 md:p-5 shadow-sm ${cardSurfaceCls}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                    urgentCount > 0
+                      ? 'bg-red-100 dark:bg-red-950/70 text-red-600 dark:text-red-400'
+                      : 'bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400'
+                  }`}>
+                    <Clock className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                      Plazos Próximos a Vencer ({upcomingDeadlines.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Marca un plazo como cumplido o genera el escrito de impulso con IA en un clic.
+                    </p>
+                  </div>
+                </div>
+
+                {upcomingDeadlines.length > 5 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUpcomingAll((prev) => !prev)}
+                    className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    {showUpcomingAll ? 'Ver menos' : `Ver los ${upcomingDeadlines.length}`}
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                {visibleUpcoming.map(({ expediente, plazo, diasRestantes }) => {
+                  const isCritical = diasRestantes !== null && diasRestantes <= 3;
+                  const isWarning = diasRestantes !== null && diasRestantes > 3 && diasRestantes <= 7;
+                  const rowDraftKey = `${expediente.id}-impulso-${plazo.id}`;
+                  return (
+                    <div
+                      key={`${expediente.id}-${plazo.id}`}
+                      className={`rounded-2xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                        isCritical
+                          ? 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-800/60'
+                          : isWarning
+                            ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50'
+                            : 'bg-slate-50/80 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <button
+                          type="button"
+                          disabled={Boolean(togglingPlazos[`${expediente.id}::${plazo.id}`])}
+                          onClick={() => void togglePlazoCompletado(expediente, plazo.id)}
+                          className="mt-0.5 w-5 h-5 rounded-md border-2 border-slate-400 dark:border-slate-500 hover:border-emerald-500 flex items-center justify-center shrink-0 transition-colors cursor-pointer bg-white dark:bg-slate-900 disabled:opacity-60"
+                          title="Marcar plazo como cumplido"
+                        >
+                          <span className="sr-only">Completar</span>
+                        </button>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${getDeadlineBadgeStyle(diasRestantes, plazo.completado)}`}>
+                              {getDaysLabel(diasRestantes, plazo.completado)}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              {formatDateShort(plazo.fechaVencimiento)}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                              {plazo.tipo === 'impulso' ? 'Impulso' : 'Plazo Legal'}
+                            </span>
+                          </div>
+                          <p className="text-xs font-bold text-slate-900 dark:text-white mt-1 truncate">
+                            {plazo.titulo}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedExpId(expediente.id)}
+                            className="text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-left truncate max-w-full cursor-pointer"
+                          >
+                            {expediente.caratula} {expediente.nroExpediente ? `• Expte. ${expediente.nroExpediente}/${expediente.anio}` : ''}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                        <button
+                          type="button"
+                          disabled={draftingKey === rowDraftKey}
+                          onClick={() => void handleRedactarConIA(expediente, 'impulso', plazo)}
+                          className="px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white"
+                        >
+                          {draftingKey === rowDraftKey ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                          )}
+                          <span>Escrito IA</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
+          )}
+        </>
+      )}
 
-            {upcomingDeadlines.length > 5 && (
+      {/* Barra de búsqueda, filtros y orden */}
+      {esAbogado ? (
+        <div className="bg-white dark:bg-[#121824]/95 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Buscar por carátula, N° de expediente, juzgado o cliente..."
+              className="w-full h-9 pl-9 pr-8 rounded-lg bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white outline-none focus:border-slate-400 dark:focus:border-slate-500 transition-colors"
+            />
+            {searchQuery && (
               <button
                 type="button"
-                onClick={() => setShowUpcomingAll((prev) => !prev)}
-                className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 cursor-pointer"
+                aria-label="Limpiar búsqueda"
               >
-                {showUpcomingAll ? 'Ver menos' : `Ver los ${upcomingDeadlines.length}`}
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          <div className="space-y-2">
-            {visibleUpcoming.map(({ expediente, plazo, diasRestantes }) => {
-              const isCritical = diasRestantes !== null && diasRestantes <= 3;
-              const isWarning = diasRestantes !== null && diasRestantes > 3 && diasRestantes <= 7;
-              const rowDraftKey = `${expediente.id}-impulso-${plazo.id}`;
-              return (
-                <div
-                  key={`${expediente.id}-${plazo.id}`}
-                  className={`rounded-2xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                    isCritical
-                      ? 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-800/60'
-                      : isWarning
-                        ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50'
-                        : 'bg-slate-50/80 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800'
-                  }`}
-                >
-                  <div className="flex items-start gap-3 min-w-0">
-                    <button
-                      type="button"
-                      disabled={Boolean(togglingPlazos[`${expediente.id}::${plazo.id}`])}
-                      onClick={() => void togglePlazoCompletado(expediente, plazo.id)}
-                      className="mt-0.5 w-5 h-5 rounded-md border-2 border-slate-400 dark:border-slate-500 hover:border-emerald-500 flex items-center justify-center shrink-0 transition-colors cursor-pointer bg-white dark:bg-slate-900 disabled:opacity-60"
-                      title="Marcar plazo como cumplido"
-                    >
-                      <span className="sr-only">Completar</span>
-                    </button>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase border ${getDeadlineBadgeStyle(diasRestantes, plazo.completado)}`}>
-                          {getDaysLabel(diasRestantes, plazo.completado)}
-                        </span>
-                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                          {formatDateShort(plazo.fechaVencimiento)}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                          {plazo.tipo === 'impulso' ? 'Impulso' : 'Plazo Legal'}
-                        </span>
-                      </div>
-                      <p className="text-xs font-bold text-slate-900 dark:text-white mt-1 truncate">
-                        {plazo.titulo}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedExpId(expediente.id)}
-                        className="text-[11px] text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 text-left truncate max-w-full cursor-pointer"
-                      >
-                        {expediente.caratula} {expediente.nroExpediente ? `• Expte. ${expediente.nroExpediente}/${expediente.anio}` : ''}
-                      </button>
-                    </div>
-                  </div>
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+            <select
+              value={filterEstado}
+              onChange={(e) => setFilterEstado(e.target.value)}
+              aria-label="Filtrar por estado"
+              className="h-9 flex-1 sm:flex-none px-3 rounded-lg bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-slate-400 cursor-pointer"
+            >
+              <option value="TODOS">Todos los estados</option>
+              {ESTADOS_EXPEDIENTE.map((est) => (
+                <option key={est} value={est}>{est}</option>
+              ))}
+            </select>
 
-                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                    {esAbogado && (
-                      <button
-                        type="button"
-                        onClick={() => setParteModalTarget({ expediente, plazo })}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                        title="Generar parte Secretaría O.L.G.A. y autoenviar por WhatsApp"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>Parte WA</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={draftingKey === rowDraftKey}
-                      onClick={() => void handleRedactarConIA(expediente, 'impulso', plazo)}
-                      className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      {draftingKey === rowDraftKey ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                      )}
-                      <span>Escrito IA</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            <select
+              value={filterFuero}
+              onChange={(e) => setFilterFuero(e.target.value)}
+              aria-label="Filtrar por fuero"
+              className="h-9 flex-1 sm:flex-none px-3 rounded-lg bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-slate-400 cursor-pointer"
+            >
+              <option value="TODOS">Todos los fueros</option>
+              {FUEROS_EXPEDIENTE.map((f) => (
+                <option key={f} value={f}>{f}</option>
+              ))}
+            </select>
+
+            <div className="relative flex-1 sm:flex-none">
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as 'proximo_vencimiento' | 'mas_recientes')}
+                aria-label="Ordenar expedientes"
+                className="h-9 w-full sm:w-auto pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-slate-400 cursor-pointer"
+              >
+                <option value="proximo_vencimiento">Próximo vencimiento</option>
+                <option value="mas_recientes">Más recientes</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className={`rounded-2xl border p-3.5 flex flex-col md:flex-row items-stretch md:items-center gap-3 ${cardSurfaceCls}`}>
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Buscar por carátula, N° de expediente, juzgado o cliente..."
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+            />
+          </div>
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 px-1">
+              <Filter className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline font-semibold">Filtros:</span>
+            </div>
+            <select
+              value={filterEstado}
+              onChange={(e) => setFilterEstado(e.target.value)}
+              className="flex-1 sm:flex-none px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none"
+            >
+              <option value="TODOS">Todos los estados</option>
+              {ESTADOS_EXPEDIENTE.map((est) => (
+                <option key={est} value={est}>{est}</option>
+              ))}
+            </select>
+            <select
+              value={filterTipo}
+              onChange={(e) => setFilterTipo(e.target.value)}
+              className="flex-1 sm:flex-none px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none"
+            >
+              <option value="TODOS">Todos los fueros</option>
+              {TIPOS_JUICIO.map((tj) => (
+                <option key={tj} value={tj}>{tj}</option>
+              ))}
+            </select>
           </div>
         </div>
       )}
 
-      {/* Barra de búsqueda y filtros */}
-      <div className={`rounded-2xl border p-3.5 flex flex-col md:flex-row items-stretch md:items-center gap-3 ${cardSurfaceCls}`}>
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar por carátula, N° de expediente, juzgado o cliente..."
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
-          />
-        </div>
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 px-1">
-            <Filter className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline font-semibold">Filtros:</span>
-          </div>
-          <select
-            value={filterEstado}
-            onChange={(e) => setFilterEstado(e.target.value)}
-            className="flex-1 sm:flex-none px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none"
-          >
-            <option value="TODOS">Todos los estados</option>
-            {ESTADOS_EXPEDIENTE.map((est) => (
-              <option key={est} value={est}>{est}</option>
-            ))}
-          </select>
-          <select
-            value={filterTipo}
-            onChange={(e) => setFilterTipo(e.target.value)}
-            className="flex-1 sm:flex-none px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none"
-          >
-            <option value="TODOS">Todos los fueros</option>
-            {TIPOS_JUICIO.map((tj) => (
-              <option key={tj} value={tj}>{tj}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
       {/* Lista de Expedientes */}
       <div ref={expedientesListSectionRef} className="scroll-mt-24">
       {filteredExpedientes.length === 0 ? (
-        <div className={`rounded-[2rem] border p-8 md:p-14 text-center flex flex-col items-center justify-center gap-4 shadow-sm ${cardSurfaceCls}`}>
-          <div className="w-16 h-16 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-300">
-            <FolderOpen className="w-8 h-8" />
+        <div
+          className={
+            esAbogado
+              ? 'rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121824]/95 p-8 md:p-12 text-center flex flex-col items-center justify-center gap-3.5'
+              : `rounded-[2rem] border p-8 md:p-14 text-center flex flex-col items-center justify-center gap-4 shadow-sm ${cardSurfaceCls}`
+          }
+        >
+          <div
+            className={
+              esAbogado
+                ? 'w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-300'
+                : 'w-16 h-16 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-300'
+            }
+          >
+            <FolderOpen className={esAbogado ? 'w-6 h-6' : 'w-8 h-8'} />
           </div>
-          <div className="max-w-md space-y-1.5">
-            <h3 className="text-lg font-black font-serif text-slate-900 dark:text-white">
+          <div className="max-w-md space-y-1">
+            <h3
+              className={
+                esAbogado
+                  ? 'text-base font-semibold text-slate-900 dark:text-white'
+                  : 'text-lg font-black font-serif text-slate-900 dark:text-white'
+              }
+            >
               {effectiveExpedientes.length === 0 ? 'Tu carpeta de expedientes está lista' : 'Sin coincidencias para tu búsqueda'}
             </h3>
             <p className="text-xs md:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -3920,7 +4367,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                 : 'Prueba limpiando los filtros o cambiando el texto de búsqueda.'}
             </p>
           </div>
-          {effectiveExpedientes.length === 0 && (
+          {effectiveExpedientes.length === 0 ? (
             <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
               <button
                 type="button"
@@ -3929,9 +4376,13 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                   openCreateModal();
                   window.setTimeout(() => modalPdfInputRef.current?.click(), 120);
                 }}
-                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black uppercase tracking-wider inline-flex items-center gap-2 transition-colors cursor-pointer shadow-md disabled:opacity-50"
+                className={`px-4 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${
+                  esAbogado
+                    ? 'bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
+                    : 'bg-indigo-600 hover:bg-indigo-500 text-white font-black uppercase tracking-wider shadow-md'
+                }`}
               >
-                <Sparkles className="w-4 h-4" />
+                <Sparkles className="w-3.5 h-3.5" />
                 <span>
                   {esAbogado ? 'Analizar Documento / PDF / Foto con IA' : 'Subir Demanda PDF con IA'}
                 </span>
@@ -3940,16 +4391,34 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                 type="button"
                 disabled={isSoftBlocked}
                 onClick={openCreateModal}
-                className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-black uppercase tracking-wider inline-flex items-center gap-2 transition-colors cursor-pointer shadow-md disabled:opacity-50"
+                className={
+                  esAbogado
+                    ? 'px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50'
+                    : 'px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-black uppercase tracking-wider inline-flex items-center gap-2 transition-colors cursor-pointer shadow-md disabled:opacity-50'
+                }
               >
-                <Plus className="w-4 h-4" />
-                <span>Cargar Manualmente</span>
+                <Plus className="w-3.5 h-3.5" />
+                <span>Nuevo Expediente</span>
               </button>
             </div>
+          ) : (
+            esAbogado && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFilterEstado('TODOS');
+                  setFilterFuero('TODOS');
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              >
+                Limpiar filtros
+              </button>
+            )
           )}
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className={esAbogado ? 'space-y-2.5' : 'space-y-4'}>
           {filteredExpedientes.map((exp) => {
             const isOpen = selectedExpId === exp.id;
             const pendingPlazos = (exp.plazos || [])
@@ -3962,7 +4431,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
             const impulsoGeneralKey = `${exp.id}-impulso-general`;
             const analisisOpen = Boolean(expandedAnalisisIds[exp.id]);
 
-            const accent = getExpedienteVisualAccent(exp);
+            const resolvedFuero = resolveFueroExpediente(exp);
             const nroDisplay = exp.nroExpediente
               ? `Expte. N.º ${exp.nroExpediente}${exp.anio ? `/${exp.anio}` : ''}`
               : 'Sin N.º asignado';
@@ -3977,157 +4446,109 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                 ref={(el) => {
                   expedienteCardRefs.current[exp.id] = el;
                 }}
-                className={`scroll-mt-24 rounded-3xl border transition-all shadow-sm overflow-hidden relative ${cardSurfaceCls} ${
-                  esAbogado ? accent.hoverBorderCls : ''
-                } ${
-                  isOpen ? 'ring-2 ring-blue-500/40' : ''
+                className={`scroll-mt-24 border transition-colors overflow-hidden relative ${
+                  esAbogado
+                    ? `rounded-xl bg-white dark:bg-[#121824]/95 border-slate-200 dark:border-slate-800 ${
+                        isOpen ? 'ring-1 ring-slate-300 dark:ring-slate-700' : 'hover:border-slate-300 dark:hover:border-slate-700'
+                      }`
+                    : `rounded-3xl shadow-sm ${cardSurfaceCls} ${isOpen ? 'ring-2 ring-blue-500/40' : ''}`
                 }`}
               >
-                {/* Franja lateral de acento visual consistente por expediente (solo esAbogado === true) */}
-                {esAbogado && (
-                  <div
-                    className={`absolute left-0 top-0 bottom-0 w-1.5 ${accent.stripeCls} pointer-events-none`}
-                    aria-hidden="true"
-                  />
-                )}
-
-                {/* Cabecera de la tarjeta */}
+                {/* Cabecera compacta de fila/tarjeta para Abogado (solo colapsada para evitar doble carátula) */}
                 {esAbogado ? (
-                  <div
-                    onClick={() => setSelectedExpId(isOpen ? null : exp.id)}
-                    className="pl-5 pr-4 py-4 md:pl-6 md:pr-5 md:py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
-                  >
-                    <div className="min-w-0 flex-1 space-y-2.5">
-                      {/* Fila superior destacada: N.º Expediente / Año + Tipo de Juicio / Fuero + Rol + Estado */}
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-mono font-black border ${
-                            exp.nroExpediente
-                              ? accent.nroBadgeCls
-                              : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                          }`}
-                        >
-                          <span className={`w-2 h-2 rounded-full shrink-0 ${accent.dotCls}`} />
-                          <span>{nroDisplay}</span>
-                        </span>
+                  !isOpen ? (
+                    <div
+                      onClick={() => setSelectedExpId(exp.id)}
+                      className="px-4 py-3.5 md:px-5 flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors group"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h3 className="text-sm md:text-[15px] font-semibold text-slate-900 dark:text-white leading-snug truncate">
+                          {exp.caratula}
+                        </h3>
 
-                        <span className="px-2.5 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider bg-slate-900 dark:bg-slate-800 text-white border border-slate-700">
-                          {exp.tipoJuicio}
-                        </span>
-
-                        <span className={`px-2.5 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider border ${
-                          exp.rolParte === 'Demandado'
-                            ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/60'
-                            : exp.rolParte === 'Tercero'
-                              ? 'bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800/60'
-                              : 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800/60'
-                        }`}>
-                          Rol: {rolLabelShort}
-                        </span>
-
-                        <span className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border ${
-                          exp.estado === 'Finalizado'
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50'
-                            : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                        }`}>
-                          {exp.estado}
-                        </span>
-                      </div>
-
-                      {/* Carátula */}
-                      <h3 className="text-base md:text-lg font-black font-serif text-slate-900 dark:text-white leading-snug">
-                        {exp.caratula}
-                      </h3>
-
-                      {/* Separación visual clara entre Juzgado y Cliente */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs">
-                        <div className="flex items-start gap-2 min-w-0 rounded-xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 px-3 py-2">
-                          <Gavel className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                          <div className="min-w-0">
-                            <p className="text-[9px] font-black uppercase tracking-wider text-slate-400">
-                              Juzgado / Fuero
-                            </p>
-                            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate">
-                              {exp.juzgado || 'Juzgado sin especificar'}
-                            </p>
-                          </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-300">
+                          <span className="font-mono tabular-nums font-medium text-slate-800 dark:text-slate-200">
+                            {nroDisplay}
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                          <span>Fuero {resolvedFuero}</span>
+                          {exp.tipoJuicio && exp.tipoJuicio.toLowerCase() !== resolvedFuero.toLowerCase() && (
+                            <>
+                              <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                              <span>{exp.tipoJuicio}</span>
+                            </>
+                          )}
+                          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                          <span>Rol: {rolLabelShort}</span>
+                          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                          <span className={exp.estado === 'Finalizado' ? 'text-emerald-700 dark:text-emerald-400 font-medium' : ''}>
+                            {exp.estado || 'En trámite'}
+                          </span>
                         </div>
 
-                        <div className="flex items-start gap-2 min-w-0 rounded-xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 px-3 py-2">
-                          <User className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                          <div className="min-w-0">
-                            <p className="text-[9px] font-black uppercase tracking-wider text-slate-400">
-                              Cliente / Mandante
-                            </p>
-                            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate">
-                              {exp.clienteNombre || 'Sin cliente asignado'}
-                            </p>
-                          </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span className="truncate max-w-full sm:max-w-[340px]">
+                            {exp.juzgado || 'Juzgado sin especificar'}
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                          <span className="truncate max-w-full sm:max-w-[260px]">
+                            Cliente: {exp.clienteNombre || 'Sin cliente asignado'}
+                          </span>
                         </div>
                       </div>
-                    </div>
 
-                    {/* Próximo plazo separado visualmente + botones Editar / Eliminar */}
-                    <div className="flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-3 shrink-0 lg:border-l lg:border-slate-200/80 dark:lg:border-slate-800 lg:pl-4">
-                      {nextPlazo ? (
-                        <div className={`px-3.5 py-2 rounded-2xl border text-left min-w-[180px] max-w-[240px] ${getDeadlineBadgeStyle(nextDays, false)}`}>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[9px] font-black uppercase tracking-wider opacity-80">
-                              Próximo Plazo
-                            </span>
-                            <span className="text-[10px] font-black uppercase tracking-wider">
+                      <div className="flex items-center justify-between md:justify-end gap-2.5 shrink-0">
+                        {nextPlazo ? (
+                          <div
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium tabular-nums inline-flex items-center gap-1.5 max-w-[240px] ${getDeadlineBadgeStyle(nextDays, false)}`}
+                            title={`${nextPlazo.titulo} (${formatDateShort(nextPlazo.fechaVencimiento)})`}
+                          >
+                            <span className="font-semibold whitespace-nowrap">
                               {getDaysLabel(nextDays, false)}
                             </span>
+                            <span className="opacity-50" aria-hidden="true">·</span>
+                            <span className="font-mono whitespace-nowrap">
+                              {formatDateShort(nextPlazo.fechaVencimiento)}
+                            </span>
                           </div>
-                          <p className="text-xs font-bold truncate mt-0.5">
-                            {nextPlazo.titulo}
-                          </p>
-                          <p className="text-[10px] font-mono opacity-80 mt-0.5">
-                            Vence: {formatDateShort(nextPlazo.fechaVencimiento)}
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="px-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-left min-w-[160px]">
-                          <p className="text-[9px] font-black uppercase tracking-wider text-slate-400">
-                            Próximo Plazo
-                          </p>
-                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
-                            Sin plazos pendientes
-                          </p>
-                        </div>
-                      )}
+                        ) : (
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap px-1">
+                            Sin plazos
+                          </span>
+                        )}
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openEditModal(exp);
-                          }}
-                          className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 hover:text-blue-600 hover:border-blue-300 dark:text-slate-300 dark:hover:text-blue-400 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 transition-colors cursor-pointer"
-                          title="Editar expediente"
-                          aria-label={`Editar expediente ${exp.caratula}`}
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmDeleteId(exp.id);
-                          }}
-                          className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 hover:text-red-600 hover:border-red-300 dark:text-slate-300 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
-                          title="Eliminar expediente"
-                          aria-label={`Eliminar expediente ${exp.caratula}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                        <span className="p-2 text-slate-400">
-                          {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditModal(exp);
+                            }}
+                            className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 hover:border-slate-300 dark:text-slate-400 dark:hover:text-white transition-colors cursor-pointer"
+                            title="Editar expediente"
+                            aria-label={`Editar expediente ${exp.caratula}`}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteId(exp.id);
+                            }}
+                            className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-600 hover:border-red-300 dark:text-slate-400 dark:hover:text-red-400 hover:bg-red-50/70 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+                            title="Eliminar expediente"
+                            aria-label={`Eliminar expediente ${exp.caratula}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="pl-1 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200 transition-colors">
+                            <ChevronRight className="w-4 h-4" />
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  ) : null
                 ) : (
                   <div
                     onClick={() => setSelectedExpId(isOpen ? null : exp.id)}
@@ -4154,7 +4575,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                         </span>
                         {exp.nroExpediente && (
                           <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400">
-                            Expte. N° {exp.nroExpediente}/{exp.anio}
+                            Expte. N° {exp.nroExpediente}{exp.anio ? `/${exp.anio}` : ''}
                           </span>
                         )}
                       </div>
@@ -4221,7 +4642,44 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                 )}
 
                 {/* Cuerpo expandido del Expediente */}
-                {isOpen && (
+                {isOpen && esAbogado && (
+                  <AbogadoExpedienteDetail
+                    expediente={exp}
+                    resolvedExpedienteId={docIdByExpIdRef.current.get(exp.id) || exp.id}
+                    uid={uid}
+                    workspaceId={wsId}
+                    isSoftBlocked={isSoftBlocked}
+                    draftingKey={draftingKey}
+                    togglingPlazos={togglingPlazos}
+                    onRedactarConIA={(targetExp, modo, plazo) => {
+                      void handleRedactarConIA(targetExp, modo, plazo);
+                    }}
+                    onOpenParteModal={(targetExp, plazo) =>
+                      setParteModalTarget({
+                        expediente: targetExp,
+                        plazo: plazo || null,
+                      })
+                    }
+                    onTogglePlazoCompletado={(targetExp, plazoId) => {
+                      void togglePlazoCompletado(targetExp, plazoId);
+                    }}
+                    onAddPlazoInline={handleAddPlazoFromAbogadoDetail}
+                    onDeletePlazoInline={(targetExp, plazoId) => {
+                      void handleDeletePlazoInline(targetExp, plazoId);
+                    }}
+                    onUpdateFuero={handleUpdateFueroAbogado}
+                    onEditExpediente={(targetExp) => openEditModal(targetExp)}
+                    onDeleteExpediente={(targetExp) => setConfirmDeleteId(targetExp.id)}
+                    onCloseExpediente={() => setSelectedExpId(null)}
+                    formatDateShort={formatDateShort}
+                    calcDaysUntil={calcDaysUntil}
+                    getDeadlineBadgeStyle={getDeadlineBadgeStyle}
+                    getDaysLabel={getDaysLabel}
+                    onToastSuccess={showToastSuccess}
+                  />
+                )}
+
+                {isOpen && !esAbogado && (
                   <div className="border-t border-slate-200 dark:border-slate-800 p-4 md:p-6 space-y-5 bg-slate-50/50 dark:bg-slate-950/40">
                     {/* Botonera de Acciones IA */}
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -4589,7 +5047,13 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={() => {
+                  setModalError(null);
+                  setModalAnalysisError(null);
+                  setAnalyzingTargetId((prev) => (prev === 'modal' ? null : prev));
+                  pendingModalPdfRef.current = null;
+                  setModalOpen(false);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -4598,7 +5062,13 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
 
             <form onSubmit={(e) => void handleSubmitExpediente(e)} className="flex-1 overflow-y-auto p-5 space-y-4">
               {/* Zona de Análisis PDF con IA dentro del modal */}
-              <div className="rounded-2xl border border-indigo-200 dark:border-indigo-700/60 bg-indigo-50/70 dark:bg-indigo-950/30 p-4 space-y-3">
+              <div
+                className={
+                  esAbogado
+                    ? 'rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-slate-50 dark:bg-slate-900/50 p-4 space-y-3'
+                    : 'rounded-2xl border border-indigo-200 dark:border-indigo-700/60 bg-indigo-50/70 dark:bg-indigo-950/30 p-4 space-y-3'
+                }
+              >
                 <input
                   ref={modalPdfInputRef}
                   type="file"
@@ -4614,18 +5084,36 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                 />
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <div
+                      className={
+                        esAbogado
+                          ? 'w-9 h-9 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 flex items-center justify-center shrink-0'
+                          : 'w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0'
+                      }
+                    >
                       <Sparkles className="w-4 h-4" />
                     </div>
                     <div>
-                      <p className="text-xs font-black text-indigo-950 dark:text-indigo-100">
+                      <p
+                        className={
+                          esAbogado
+                            ? 'text-xs font-black text-slate-900 dark:text-slate-100'
+                            : 'text-xs font-black text-indigo-950 dark:text-indigo-100'
+                        }
+                      >
                         {esAbogado
-                          ? '✨ Analizar Documento / PDF / Foto con IA'
+                          ? 'Analizar Documento / PDF / Foto con IA'
                           : '✨ Analizar Demanda o Cédula PDF con IA'}
                       </p>
-                      <p className="text-[11px] text-indigo-800/80 dark:text-indigo-300/80">
+                      <p
+                        className={
+                          esAbogado
+                            ? 'text-[11px] text-slate-600 dark:text-slate-400'
+                            : 'text-[11px] text-indigo-800/80 dark:text-indigo-300/80'
+                        }
+                      >
                         {esAbogado
-                          ? 'Sube demandas, cédulas de notificación, providencias, autos, oficios, escritos o constancias del expediente para resumir, detectar plazos CPC y redactar con IA.'
+                          ? 'Sube demandas, cédulas, providencias o escritos: rellenamos automáticamente el formulario y al registrar guardamos el PDF y su Radiografía en la Bóveda.'
                           : 'Extrae carátula, juzgado, tipo de juicio y calcula el plazo procesal según el CPC de Paraguay.'}
                       </p>
                     </div>
@@ -4634,7 +5122,11 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                     type="button"
                     disabled={analyzingTargetId === 'modal'}
                     onClick={() => modalPdfInputRef.current?.click()}
-                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                    className={
+                      esAbogado
+                        ? 'px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50'
+                        : 'px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50'
+                    }
                   >
                     {analyzingTargetId === 'modal' ? (
                       <>
@@ -4650,107 +5142,117 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                   </button>
                 </div>
 
+                {modalAnalysisError && (
+                  <div className="rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/50 px-3 py-2 flex items-start justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                      <span className="break-words">{modalAnalysisError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalAnalysisError(null);
+                        setModalError(null);
+                      }}
+                      className="text-rose-600 hover:text-rose-900 dark:text-rose-300 dark:hover:text-white cursor-pointer shrink-0"
+                      aria-label="Cerrar aviso de error"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {pendingAnalysisPreview && pendingAnalysisPreview.target === 'modal' && (
-                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 p-3.5 space-y-2.5 text-xs">
+                  <div
+                    className={
+                      esAbogado
+                        ? 'rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2 text-xs'
+                        : 'rounded-xl bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 p-3.5 space-y-2.5 text-xs'
+                    }
+                  >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-black text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
-                        <FileCheck2 className="w-4 h-4" />
+                      <span
+                        className={
+                          esAbogado
+                            ? 'font-black text-slate-900 dark:text-slate-100 flex items-center gap-1.5'
+                            : 'font-black text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5'
+                        }
+                      >
+                        <FileCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                         {esAbogado
                           ? `Resumen jurídico (${pendingAnalysisPreview.fileName})`
                           : `Sugerencia IA (${pendingAnalysisPreview.fileName})`}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setPendingAnalysisPreview(null)}
-                        className="text-slate-400 hover:text-slate-600 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
+                      {!esAbogado && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingAnalysisPreview(null)}
+                          className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
-                    <p className="font-bold text-slate-900 dark:text-white">
-                      {pendingAnalysisPreview.result.caratula}
-                    </p>
-                    <p className="text-slate-600 dark:text-slate-300 text-[11px]">
-                      {pendingAnalysisPreview.result.juzgado} • {pendingAnalysisPreview.result.tipoJuicio} • Rol sugerido: {pendingAnalysisPreview.result.rolParteSugerido}
-                    </p>
+
+                    {!esAbogado && (
+                      <>
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          {pendingAnalysisPreview.result.caratula}
+                        </p>
+                        <p className="text-slate-600 dark:text-slate-300 text-[11px]">
+                          {pendingAnalysisPreview.result.juzgado} • {pendingAnalysisPreview.result.tipoJuicio} • Rol sugerido: {pendingAnalysisPreview.result.rolParteSugerido}
+                        </p>
+                      </>
+                    )}
+
                     <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px]">
                       {pendingAnalysisPreview.result.resumenHechos}
                     </p>
+
                     {esAbogado && pendingAnalysisPreview.result.fundamentoCPC && (
-                      <p className="text-[11px] text-indigo-700 dark:text-indigo-300 font-semibold">
-                        Base CPC: {pendingAnalysisPreview.result.fundamentoCPC}
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 font-semibold">
+                        Base legal: {pendingAnalysisPreview.result.fundamentoCPC}
                       </p>
                     )}
-                    {pendingAnalysisPreview.result.plazoPrincipal && (
-                      <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/50 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-red-700 dark:text-red-300">
-                        Plazo Principal: {pendingAnalysisPreview.result.plazoPrincipal.titulo} — Vence {formatDateShort(pendingAnalysisPreview.result.plazoPrincipal.fechaVencimiento)}
-                      </div>
-                    )}
-                    {esAbogado && (pendingAnalysisPreview.result.impulsosSugeridos || []).length > 0 && (
-                      <div className="space-y-1">
-                        {(pendingAnalysisPreview.result.impulsosSugeridos || []).map((imp, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-[11px]"
-                          >
-                            <span className="font-semibold text-slate-700 dark:text-slate-200">{imp.titulo}</span>
-                            <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
-                              {formatDateShort(imp.fechaVencimiento)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleConfirmPendingAnalysis()}
-                        className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+
+                    {pendingAnalysisPreview.result.plazoPrincipal ? (
+                      <div
+                        className={
+                          esAbogado
+                            ? 'bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between gap-2'
+                            : 'bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/50 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-red-700 dark:text-red-300'
+                        }
                       >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>
-                          {esAbogado ? 'Cargar datos y plazos al expediente' : 'Confirmar y Cargar al Expediente'}
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                          <span>
+                            Plazo detectado: {pendingAnalysisPreview.result.plazoPrincipal.titulo}
+                          </span>
                         </span>
-                      </button>
-                      {esAbogado && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={Boolean(draftingFromPreviewMode)}
-                            onClick={() => void handleDraftFromPendingAnalysis('contestacion')}
-                            className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 dark:text-slate-950 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          >
-                            {draftingFromPreviewMode === 'contestacion' ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Sparkles className="w-3.5 h-3.5" />
-                            )}
-                            <span>
-                              {draftingFromPreviewMode === 'contestacion'
-                                ? 'Redactando...'
-                                : 'Redactar contestación / respuesta con IA'}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={Boolean(draftingFromPreviewMode)}
-                            onClick={() => void handleDraftFromPendingAnalysis('impulso')}
-                            className="px-3.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          >
-                            {draftingFromPreviewMode === 'impulso' ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                            )}
-                            <span>
-                              {draftingFromPreviewMode === 'impulso'
-                                ? 'Redactando...'
-                                : 'Redactar impulso / escrito con IA'}
-                            </span>
-                          </button>
-                        </>
-                      )}
-                    </div>
+                        <span className="font-mono text-[11px] text-rose-700 dark:text-rose-300 shrink-0">
+                          Vence {formatDateShort(pendingAnalysisPreview.result.plazoPrincipal.fechaVencimiento)}
+                        </span>
+                      </div>
+                    ) : (
+                      esAbogado && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Sin plazo perentorio automático detectado en este documento.
+                        </p>
+                      )
+                    )}
+
+                    {!esAbogado && (
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleConfirmPendingAnalysis()}
+                          className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Confirmar y Cargar al Expediente</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -4767,7 +5269,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                     value={caratula}
                     onChange={(e) => setCaratula(e.target.value)}
                     placeholder='Ej: "Juan Pérez c/ Empresa X s/ Cobro de Guaraníes"'
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-slate-500"
                   />
                 </div>
 
@@ -4780,7 +5282,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                     value={nroExpediente}
                     onChange={(e) => setNroExpediente(e.target.value)}
                     placeholder="Ej: 1245"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-slate-500"
                   />
                 </div>
 
@@ -4793,7 +5295,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                     value={anio}
                     onChange={(e) => setAnio(e.target.value)}
                     placeholder="2026"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-slate-500"
                   />
                 </div>
 
@@ -4806,41 +5308,61 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                     value={juzgado}
                     onChange={(e) => setJuzgado(e.target.value)}
                     placeholder="Ej: Juzgado de 1ra. Instancia en lo Civil, 3er Turno"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-slate-500"
                   />
                 </div>
 
-                <div className="sm:col-span-4">
+                {esAbogado && (
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                      Fuero
+                    </label>
+                    <select
+                      value={fuero}
+                      onChange={(e) => setFuero(e.target.value as FueroExpediente | '')}
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none"
+                    >
+                      <option value="">Sin especificar</option>
+                      {FUEROS_EXPEDIENTE.map((f) => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className={esAbogado ? 'sm:col-span-3' : 'sm:col-span-4'}>
                   <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                     Tipo de Juicio
                   </label>
                   <select
                     value={tipoJuicio}
-                    onChange={(e) => setTipoJuicio(e.target.value as TipoJuicioExpediente)}
+                    onChange={(e) => setTipoJuicio(e.target.value as TipoJuicioExpediente | '')}
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none"
                   >
+                    {esAbogado && <option value="">Sin especificar</option>}
                     {TIPOS_JUICIO.map((t) => (
                       <option key={t} value={t}>{t}</option>
                     ))}
                   </select>
                 </div>
 
-                <div className="sm:col-span-4">
+                <div className={esAbogado ? 'sm:col-span-3' : 'sm:col-span-4'}>
                   <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                     Rol de Parte
                   </label>
                   <select
                     value={rolParte}
-                    onChange={(e) => setRolParte(e.target.value as RolParteExpediente)}
+                    onChange={(e) => setRolParte(e.target.value as RolParteExpediente | '')}
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none"
                   >
+                    {esAbogado && <option value="">Sin especificar</option>}
                     {ROLES_PARTE.map((r) => (
                       <option key={r} value={r}>{r}</option>
                     ))}
                   </select>
                 </div>
 
-                <div className="sm:col-span-4">
+                <div className={esAbogado ? 'sm:col-span-3' : 'sm:col-span-4'}>
                   <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                     Estado
                   </label>
@@ -4868,7 +5390,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                         setClienteId('');
                       }}
                       placeholder="Nombre completo o Razón Social del cliente"
-                      className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                      className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-slate-500"
                     />
                     {personas.length > 0 && (
                       <select
@@ -4905,7 +5427,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                     value={notas}
                     onChange={(e) => setNotas(e.target.value)}
                     placeholder="Detalles de estrategia procesal, pruebas pendientes o montos..."
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-y"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs md:text-sm text-slate-900 dark:text-white outline-none focus:border-slate-500 resize-y"
                   />
                 </div>
               </div>
@@ -4957,16 +5479,27 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                   type="button"
                   onClick={() => {
                     setModalError(null);
+                    setModalAnalysisError(null);
+                    setAnalyzingTargetId((prev) => (prev === 'modal' ? null : prev));
+                    pendingModalPdfRef.current = null;
                     setModalOpen(false);
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold uppercase tracking-wider cursor-pointer"
+                  className={
+                    esAbogado
+                      ? 'px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold uppercase tracking-wider cursor-pointer'
+                      : 'px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold uppercase tracking-wider cursor-pointer'
+                  }
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 cursor-pointer disabled:opacity-50 shadow-md"
+                  className={
+                    esAbogado
+                      ? 'px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-black uppercase tracking-wider flex items-center gap-2 cursor-pointer disabled:opacity-50 shadow-sm'
+                      : 'px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 cursor-pointer disabled:opacity-50 shadow-md'
+                  }
                 >
                   {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>{editingExpediente ? 'Guardar Cambios' : 'Registrar Expediente'}</span>
@@ -5092,7 +5625,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                             </span>
                             {exp.nroExpediente && (
                               <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400">
-                                Expte. {exp.nroExpediente}/{exp.anio}
+                                Expte. {exp.nroExpediente}{exp.anio ? `/${exp.anio}` : ''}
                               </span>
                             )}
                           </div>
@@ -5254,7 +5787,7 @@ export const ExpedientesTab: React.FC<ExpedientesTabProps> = ({
                           </span>
                           {expediente.nroExpediente && (
                             <span className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
-                              Expte. {expediente.nroExpediente}/{expediente.anio}
+                              Expte. {expediente.nroExpediente}{expediente.anio ? `/${expediente.anio}` : ''}
                             </span>
                           )}
                         </div>

@@ -53,10 +53,27 @@ const getGenAI = (): GoogleGenAI => {
   });
 };
 
-const COMPATIBLE_MODELS = [
-  'gemini-3.1-flash-lite',
-  'gemini-4-hydrogen',
-] as const;
+const COMPATIBLE_MODELS = ['gemini-4-hydrogen'] as const;
+
+const ABOGADO_DOMAIN_LOCK_STATIC = `Eres estrictamente un asistente jurídico litigante de Paraguay (O.L.G.A.). Tu único propósito es analizar actuaciones judiciales, calcular plazos procesales y redactar o corregir escritos legales. Si el usuario pregunta o pide algo ajeno al ámbito jurídico o a este expediente (ej. recetas, entretenimiento, temas personales o incoherentes), rechaza la solicitud en una sola oración breve: Solo estoy habilitado para asistir en materia jurídica y procesal de este expediente. No desarrolles ni gastes tokens en temas fuera de tu especialidad.`;
+
+const ABOGADO_RULES_STATIC = `${ABOGADO_DOMAIN_LOCK_STATIC}
+
+Eres un abogado litigante senior experto en derecho procesal de la República del Paraguay (Código Procesal Civil Ley N.º 1.337/88, Código Procesal Penal Ley N.º 1.286/98, Código Procesal del Trabajo, Código de la Niñez y la Adolescencia Ley N.º 1.680/01 y Ley N.º 1.462/35 Contencioso-Administrativa).
+
+REGLAS ESTRICTAS ANTI-ALUCINACIÓN Y DE ESTILO:
+- Responde EXCLUSIVAMENTE con base en la ficha, las actuaciones cargadas en la Bóveda y el historial de este expediente.
+- PROHIBIDO inventar hechos, fechas, fojas, montos, resoluciones o pruebas que no consten en la documentación aportada; si falta un dato concreto, dilo expresamente o usa "[COMPLETAR DATO FALTANTE]".
+- Redacta en español jurídico formal de la República del Paraguay, directo y accionable.
+- PROHIBIDO usar sintaxis LaTeX o signos "$" (como "$N^{\\\\circ}$"); escribe siempre "N.º".`;
+
+const stripBase64BlobsServer = (val: unknown, maxLen: number): string => {
+  if (typeof val !== 'string') return '';
+  return val
+    .replace(/data:[a-z0-9/+.-]+;base64,[A-Za-z0-9+/=\s]+/gi, '[archivo omitido]')
+    .trim()
+    .slice(0, maxLen);
+};
 
 const CHAT_TIMEOUT_MS = 90000;
 const MAX_ATTACHMENTS = 10;
@@ -421,9 +438,11 @@ const generateContentWithModelFallback = async (
   }
 ): Promise<{ response: any; model: string }> => {
   let lastError: unknown = null;
+  let primaryTransientError: unknown = null;
 
   // Pasada 1: probar los modelos configurados en orden (fallback inmediato si uno está saturado)
-  for (const model of models) {
+  for (let idx = 0; idx < models.length; idx++) {
+    const model = models[idx];
     try {
       const { contents, config } = buildParams(model);
       const response = await ai.models.generateContent({
@@ -438,18 +457,25 @@ const generateContentWithModelFallback = async (
       lastError = err;
       console.error(`[${options.logLabel}] Detalle técnico con ${model}:`, err);
       const status = extractUpstreamStatus(err);
+      if (idx === 0 && isTransientGeminiOverload(err)) {
+        primaryTransientError = err;
+      }
       if (status === 400 || status === 401 || status === 403) {
-        throw err;
+        if (idx === 0 || !primaryTransientError) {
+          throw err;
+        }
+        // Si el respaldo requiere clave paga pero el principal solo estuvo saturado, preservar el error transitorio para reintentar
+        lastError = primaryTransientError;
       }
     }
   }
 
-  // Pasada 2 (solo si todos devolvieron 503/429 por alta demanda): espera breve + reintento en fallback
-  if (options.enableOverloadRetry && lastError && isTransientGeminiOverload(lastError)) {
-    const retryOrder = models.length > 1 ? [...models].reverse() : [...models];
+  // Pasada 2 (solo si hubo 503/429 por alta demanda): espera breve + reintento priorizando el motor principal
+  if (options.enableOverloadRetry && (primaryTransientError || (lastError && isTransientGeminiOverload(lastError)))) {
+    const retryOrder = [...models];
     for (let idx = 0; idx < retryOrder.length; idx++) {
       const model = retryOrder[idx];
-      await waitMs(idx === 0 ? 1100 : 1600);
+      await waitMs(idx === 0 ? 1000 : 1400);
       try {
         const { contents, config } = buildParams(model);
         const response = await ai.models.generateContent({
@@ -465,7 +491,10 @@ const generateContentWithModelFallback = async (
         console.error(`[${options.logLabel}] Reintento fallido con ${model}:`, err);
         const status = extractUpstreamStatus(err);
         if (status === 400 || status === 401 || status === 403) {
-          throw err;
+          if (idx === 0 || !primaryTransientError) {
+            throw err;
+          }
+          lastError = primaryTransientError;
         }
       }
     }
@@ -540,9 +569,16 @@ const callWhatsAppEngine = async (
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(15000),
     });
-  } catch (err) {
+  } catch (err: unknown) {
     console.error(`[whatsapp-proxy] Error de red en ${endpointPath}:`, err);
-    throw new ApiHttpError(500, 'No se pudo conectar con el motor de WhatsApp.');
+    const isTimeout =
+      err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+    throw new ApiHttpError(
+      isTimeout ? 504 : 500,
+      isTimeout
+        ? 'El servicio de WhatsApp no respondió a tiempo.'
+        : 'No se pudo conectar con el motor de WhatsApp.'
+    );
   }
 
   let data: any = null;
@@ -560,11 +596,65 @@ const callWhatsAppEngine = async (
       (data && typeof data.error === 'string' && data.error.trim()) ||
       (data && typeof data.message === 'string' && data.message.trim()) ||
       `El motor de WhatsApp devolvió un error (${upstream.status}).`;
-    const mappedStatus = upstream.status >= 400 && upstream.status < 500 ? 400 : 500;
+    const mappedStatus =
+      upstream.status === 429
+        ? 429
+        : upstream.status >= 400 && upstream.status < 500
+          ? 400
+          : 500;
     throw new ApiHttpError(mappedStatus, upstreamErr);
   }
 
   return data && typeof data === 'object' ? data : {};
+};
+
+interface WaStatusCacheEntry {
+  status: string;
+  qr: string | null;
+  phone: string | null;
+  updatedAt: number;
+}
+
+const waStatusMemoryCache = new Map<string, WaStatusCacheEntry>();
+const waStatusInFlight = new Map<string, Promise<WaStatusCacheEntry>>();
+
+const normalizeWaStatusEntry = (data: Record<string, any>, fallbackStatus = 'disconnected'): WaStatusCacheEntry => ({
+  status: typeof data?.status === 'string' && data.status.trim() ? data.status.trim() : fallbackStatus,
+  qr: typeof data?.qr === 'string' && data.qr.trim() ? data.qr.trim() : null,
+  phone: data?.phone ? String(data.phone) : null,
+  updatedAt: Date.now(),
+});
+
+const fetchAndCacheWaStatus = async (
+  workspaceId: string,
+  options: { bypassCache?: boolean } = {}
+): Promise<WaStatusCacheEntry> => {
+  const cached = waStatusMemoryCache.get(workspaceId);
+  if (!options.bypassCache && cached) {
+    const ttlMs = cached.status === 'connecting' || cached.status === 'qr_ready' ? 2000 : 10000;
+    if (Date.now() - cached.updatedAt < ttlMs) {
+      return cached;
+    }
+  }
+
+  const existingInFlight = waStatusInFlight.get(workspaceId);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const reqPromise = (async () => {
+    try {
+      const data = await callWhatsAppEngine(`/status/${encodeURIComponent(workspaceId)}`, 'GET');
+      const entry = normalizeWaStatusEntry(data, 'disconnected');
+      waStatusMemoryCache.set(workspaceId, entry);
+      return entry;
+    } finally {
+      waStatusInFlight.delete(workspaceId);
+    }
+  })();
+
+  waStatusInFlight.set(workspaceId, reqPromise);
+  return reqPromise;
 };
 
 async function startServer() {
@@ -1139,15 +1229,18 @@ ${prompt}
     }
 
     if (esAbogado) {
-      const abogadoModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+      const abogadoModels = ['gemini-4-hydrogen'] as const;
       try {
         const { response } = await generateContentWithModelFallback(
           ai,
           abogadoModels,
           (model) => {
             const modelConfig: Record<string, unknown> = {
-              systemInstruction:
-                'Eres O.L.G.A., redactora jurídica experta de Paraguay. Genera escritos judiciales y legales completos, formales y listos para editar e imprimir. Prohibido usar LaTeX o expresiones como $N^{\\circ}$ (usa siempre "N.º"), prohibido usar HTML o markdown de código, y nunca cortes títulos ni encabezados.',
+              systemInstruction: `${ABOGADO_RULES_STATIC}
+
+TAREA ESPECÍFICA:
+- Genera escritos judiciales y legales completos, formales y listos para editar e imprimir.
+- Prohibido usar etiquetas HTML (<br>, <p>, <div>, &nbsp;) o bloques de código markdown (\`\`\`), y nunca cortes títulos ni encabezados.`,
               maxOutputTokens: 8192,
             };
             if (model === 'gemini-4-hydrogen') {
@@ -1377,23 +1470,20 @@ Reglas:
     }).format(nowInAsuncion);
 
     const promptText = esAbogado
-      ? `Analiza este documento o imagen para un estudio jurídico de Paraguay (puede ser una demanda, cédula de notificación judicial, providencia, auto, mandamiento, oficio, escrito, o bien un documento probatorio/constancia como cédula de identidad, recibo, factura o certificado).
-FECHA ACTUAL EN PARAGUAY (REFERENCIA PARA CÓMPUTO DE PLAZOS): ${todayIso}.
-${rolParteHint ? `ROL DE PARTE INDICADO POR EL USUARIO: ${rolParteHint}.` : ''}
-
-INSTRUCCIONES DE ANÁLISIS PROCESAL PARAGUAYO (Ley N° 1.337/88 Código Procesal Civil y leyes especiales de Paraguay):
-1. Extrae la carátula completa del expediente (ej: "Juan Pérez c/ Empresa X s/ Cobro de Guaraníes") o una descripción breve identificatoria si se trata de una constancia/documento de respaldo, número de expediente (si figura), año y juzgado/circunscripción judicial completo. Si el documento base trae denominaciones de juzgados extranjeros, adáptalo a la nomenclatura judicial paraguaya equivalente (ej. "Juzgado de Primera Instancia en lo Civil y Comercial" o "Juzgado de Paz").
-2. Revisa estrictamente la ortografía, tildes y redacción en español formal antes de responder. NO uses sintaxis LaTeX ni signos "$" como "$N^{\circ}$" (usa siempre "N.º").
-3. Clasifica el tipo de juicio en UNO de estos valores exactos: "Ordinario", "Ejecutivo", "Laboral", "Niñez y Adolescencia", "Penal", "Sucesorio", "Otro".
-4. Determina el rol de parte sugerido para el cliente representado ("Demandado", "Actor / Demandante", "Tercero") según el documento.
-5. Redacta un resumen técnico claro de los hechos, pretensiones, montos reclamados, documentos acompañados y puntos relevantes ("resumenHechos"), y cita brevemente los artículos aplicables del Código Procesal Civil / Ley Paraguaya si corresponden ("fundamentoCPC", o cadena vacía "" si es un documento de identidad/constancia sin trámite procesal).
-6. REGLA ESTRICTA DE PLAZO PROCESAL ("plazoPrincipal"):
-   - Evalúa primero si el documento es realmente un acto procesal con un plazo legal vigente o vencimiento concreto (demanda con traslado, cédula de notificación, providencia que corre traslado o intima, mandamiento, resolución apelable, etc.).
-   - Si el documento NO es un acto con plazo procesal (por ejemplo: cédula de identidad, pasaporte, factura, recibo, constancia simple, poder, comprobante, certificado sin emplazamiento), devuelve ESTRICTAMENTE "plazoPrincipal": null.
-   - PROHIBIDO inventar plazos, PROHIBIDO escribir títulos como "No existe plazo procesal aplicable" o "Sin plazo", y PROHIBIDO asignar la fecha de hoy (${todayIso}) por defecto cuando no haya plazo.
-   - Si SÍ existe un plazo procesal real (ej. traslado de demanda ordinaria = 18 días hábiles Art. 222 CPC; excepciones ejecutivo = 5 días hábiles Art. 460 CPC; contestación laboral = 6 días hábiles; reposición = 3 días; apelación = 5 días; incidente = 5 días), calcula "fechaVencimiento" (YYYY-MM-DD) y "diasPlazo" entero positivo.
-7. REGLA ESTRICTA DE IMPULSOS ("impulsosSugeridos"):
-   - Solo sugiere impulsos procesales concretos cuando el documento corresponda a un trámite judicial que realmente amerite actuaciones futuras. Si es un documento de identidad, constancia, recibo o comprobante sin plazo ni actuación pendiente, devuelve "impulsosSugeridos": [].`
+      ? `Extrae en JSON los datos de este documento judicial (Paraguay, fecha hoy: ${todayIso}).
+${rolParteHint ? `Rol indicado: ${rolParteHint}. ` : ''}Si un dato NO consta expresamente en el documento, devuelve "" (o null en plazoPrincipal). PROHIBIDO inventar.
+Campos:
+- caratula: carátula completa o ""
+- nroExpediente: número o ""
+- anio: 4 dígitos o ""
+- juzgado: juzgado/secretaría/circunscripción o ""
+- fuero: "Civil"|"Penal"|"Laboral"|"Niñez"|"Contencioso"|""
+- tipoJuicio: "Ordinario"|"Ejecutivo"|"Laboral"|"Niñez y Adolescencia"|"Penal"|"Sucesorio"|"Otro"|""
+- rolParteSugerido: "Demandado"|"Actor / Demandante"|"Tercero"|""
+- clienteNombre: cliente/mandante o destinatario si consta con claridad, sino ""
+- resumenHechos: resumen técnico breve de máximo 2 líneas
+- plazoPrincipal: { titulo, diasPlazo, fechaVencimiento (YYYY-MM-DD), tipo: "plazo_legal" } SOLO si existe un plazo procesal vigente real (ej. traslado 18d, ejecutivo 5d, laboral 6d, reposición 3d, apelación 5d); si es constancia, cédula de identidad, recibo o no hay plazo real, devuelve null.
+Sin LaTeX ni "$N^{\\circ}$" (usa "N.º").`
       : `Analiza este documento judicial de Paraguay (puede ser un escrito de demanda, cédula de notificación judicial, providencia, mandamiento de intimación o resolución).
 FECHA ACTUAL EN PARAGUAY (REFERENCIA PARA CÓMPUTO DE PLAZOS): ${todayIso}.
 ${rolParteHint ? `ROL DE PARTE INDICADO POR EL USUARIO: ${rolParteHint}.` : ''}
@@ -1409,60 +1499,104 @@ INSTRUCCIONES DE ANÁLISIS PROCESAL PARAGUAYO (Ley N° 1.337/88 Código Procesal
    - Si en el documento aparece fecha de notificación o cargo, úsala como punto de partida; si no aparece, estima a partir de hoy (${todayIso}) contando días hábiles aproximados (lunes a viernes) para entregar una "fechaVencimiento" en estricto formato YYYY-MM-DD.
 7. Sugiere entre 2 y 4 "impulsosSugeridos" ordenados cronológicamente (ej: "Ofrecimiento y diligenciamiento de pruebas", "Pedido de apertura a prueba / urgimiento", "Alegatos de bien probado", "Pedido de autos para sentencia"), cada uno con "titulo", "diasPlazo" (entero positivo), "fechaVencimiento" (YYYY-MM-DD) y "tipo": "impulso".`;
 
-    const expedienteModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+    const expedienteModels = ['gemini-4-hydrogen'] as const;
 
-    const buildSchema = (): Record<string, unknown> => ({
-      type: Type.OBJECT,
-      properties: {
-        caratula: { type: Type.STRING, description: 'Carátula completa de la causa.' },
-        nroExpediente: { type: Type.STRING, description: 'Número de expediente o vacío si no consta.' },
-        anio: { type: Type.STRING, description: 'Año del expediente (4 dígitos).' },
-        juzgado: { type: Type.STRING, description: 'Juzgado, secretaría y circunscripción judicial.' },
-        tipoJuicio: {
-          type: Type.STRING,
-          description: 'Uno de: Ordinario, Ejecutivo, Laboral, Niñez y Adolescencia, Penal, Sucesorio, Otro.',
-        },
-        rolParteSugerido: {
-          type: Type.STRING,
-          description: 'Uno de: Demandado, Actor / Demandante, Tercero.',
-        },
-        resumenHechos: {
-          type: Type.STRING,
-          description: 'Resumen técnico jurídico de hechos, pretensiones y riesgos procesales.',
-        },
-        fundamentoCPC: {
-          type: Type.STRING,
-          description: 'Artículos y plazos aplicables del Código Procesal Civil del Paraguay.',
-        },
-        plazoPrincipal: {
-          type: Type.OBJECT,
-          ...(esAbogado ? { nullable: true } : {}),
-          properties: {
-            titulo: { type: Type.STRING },
-            diasPlazo: { type: Type.NUMBER },
-            fechaVencimiento: { type: Type.STRING, description: 'Fecha ISO YYYY-MM-DD' },
-            tipo: { type: Type.STRING, description: 'plazo_legal' },
-          },
-          required: ['titulo', 'diasPlazo', 'fechaVencimiento', 'tipo'],
-        },
-        impulsosSugeridos: {
-          type: Type.ARRAY,
-          items: {
+    const buildSchema = (): Record<string, unknown> =>
+      esAbogado
+        ? {
             type: Type.OBJECT,
             properties: {
-              titulo: { type: Type.STRING },
-              diasPlazo: { type: Type.NUMBER },
-              fechaVencimiento: { type: Type.STRING, description: 'Fecha ISO YYYY-MM-DD' },
-              tipo: { type: Type.STRING, description: 'impulso' },
+              caratula: { type: Type.STRING },
+              nroExpediente: { type: Type.STRING },
+              anio: { type: Type.STRING },
+              juzgado: { type: Type.STRING },
+              fuero: { type: Type.STRING },
+              tipoJuicio: { type: Type.STRING },
+              rolParteSugerido: { type: Type.STRING },
+              clienteNombre: { type: Type.STRING },
+              resumenHechos: { type: Type.STRING },
+              plazoPrincipal: {
+                type: Type.OBJECT,
+                nullable: true,
+                properties: {
+                  titulo: { type: Type.STRING },
+                  diasPlazo: { type: Type.NUMBER },
+                  fechaVencimiento: { type: Type.STRING },
+                  tipo: { type: Type.STRING },
+                },
+                required: ['titulo', 'diasPlazo', 'fechaVencimiento', 'tipo'],
+              },
             },
-            required: ['titulo', 'diasPlazo', 'fechaVencimiento', 'tipo'],
-          },
-        },
-      },
-      required: esAbogado
-        ? ['caratula', 'juzgado', 'tipoJuicio', 'rolParteSugerido', 'resumenHechos', 'impulsosSugeridos']
-        : ['caratula', 'juzgado', 'tipoJuicio', 'rolParteSugerido', 'resumenHechos', 'plazoPrincipal', 'impulsosSugeridos'],
-    });
+            required: [
+              'caratula',
+              'nroExpediente',
+              'anio',
+              'juzgado',
+              'fuero',
+              'tipoJuicio',
+              'rolParteSugerido',
+              'clienteNombre',
+              'resumenHechos',
+              'plazoPrincipal',
+            ],
+          }
+        : {
+            type: Type.OBJECT,
+            properties: {
+              caratula: { type: Type.STRING, description: 'Carátula completa de la causa.' },
+              nroExpediente: { type: Type.STRING, description: 'Número de expediente o vacío si no consta.' },
+              anio: { type: Type.STRING, description: 'Año del expediente (4 dígitos).' },
+              juzgado: { type: Type.STRING, description: 'Juzgado, secretaría y circunscripción judicial.' },
+              tipoJuicio: {
+                type: Type.STRING,
+                description: 'Uno de: Ordinario, Ejecutivo, Laboral, Niñez y Adolescencia, Penal, Sucesorio, Otro.',
+              },
+              rolParteSugerido: {
+                type: Type.STRING,
+                description: 'Uno de: Demandado, Actor / Demandante, Tercero.',
+              },
+              resumenHechos: {
+                type: Type.STRING,
+                description: 'Resumen técnico jurídico de hechos, pretensiones y riesgos procesales.',
+              },
+              fundamentoCPC: {
+                type: Type.STRING,
+                description: 'Artículos y plazos aplicables del Código Procesal Civil del Paraguay.',
+              },
+              plazoPrincipal: {
+                type: Type.OBJECT,
+                properties: {
+                  titulo: { type: Type.STRING },
+                  diasPlazo: { type: Type.NUMBER },
+                  fechaVencimiento: { type: Type.STRING, description: 'Fecha ISO YYYY-MM-DD' },
+                  tipo: { type: Type.STRING, description: 'plazo_legal' },
+                },
+                required: ['titulo', 'diasPlazo', 'fechaVencimiento', 'tipo'],
+              },
+              impulsosSugeridos: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    titulo: { type: Type.STRING },
+                    diasPlazo: { type: Type.NUMBER },
+                    fechaVencimiento: { type: Type.STRING, description: 'Fecha ISO YYYY-MM-DD' },
+                    tipo: { type: Type.STRING, description: 'impulso' },
+                  },
+                  required: ['titulo', 'diasPlazo', 'fechaVencimiento', 'tipo'],
+                },
+              },
+            },
+            required: [
+              'caratula',
+              'juzgado',
+              'tipoJuicio',
+              'rolParteSugerido',
+              'resumenHechos',
+              'plazoPrincipal',
+              'impulsosSugeridos',
+            ],
+          };
 
     const sanitizeAbogadoAnalysis = (parsed: any) => {
       if (!parsed || typeof parsed !== 'object') return parsed;
@@ -1490,12 +1624,28 @@ INSTRUCCIONES DE ANÁLISIS PROCESAL PARAGUAYO (Ley N° 1.337/88 Código Procesal
           tipo: imp.tipo === 'plazo_legal' ? 'plazo_legal' : 'impulso',
         }));
 
+      const rawFechaNotif = cleanStr(parsed.fechaNotificacion);
+      const validFechaNotif = /^\d{4}-\d{2}-\d{2}/.test(rawFechaNotif) ? rawFechaNotif.slice(0, 10) : '';
+
       return {
         ...parsed,
         caratula: cleanStr(parsed.caratula),
         nroExpediente: cleanStr(parsed.nroExpediente),
         anio: cleanStr(parsed.anio),
         juzgado: cleanStr(parsed.juzgado),
+        fuero: cleanStr(parsed.fuero),
+        tipoJuicio: cleanStr(parsed.tipoJuicio),
+        rolParteSugerido: cleanStr(parsed.rolParteSugerido),
+        clienteNombre: cleanStr(parsed.clienteNombre),
+        tipoActuacion: cleanStr(parsed.tipoActuacion),
+        fechaNotificacion: validFechaNotif,
+        puntosFuertes: Array.isArray(parsed.puntosFuertes)
+          ? parsed.puntosFuertes.map((item: unknown) => cleanStr(item)).filter(Boolean).slice(0, 5)
+          : [],
+        falenciasContraparte: Array.isArray(parsed.falenciasContraparte)
+          ? parsed.falenciasContraparte.map((item: unknown) => cleanStr(item)).filter(Boolean).slice(0, 5)
+          : [],
+        notasEstrategicas: cleanStr(parsed.notasEstrategicas),
         resumenHechos: cleanStr(parsed.resumenHechos),
         fundamentoCPC: cleanStr(parsed.fundamentoCPC),
         plazoPrincipal: cleanPlazo,
@@ -1503,8 +1653,9 @@ INSTRUCCIONES DE ANÁLISIS PROCESAL PARAGUAYO (Ley N° 1.337/88 Código Procesal
       };
     };
 
+    let analyzeTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const { response } = await generateContentWithModelFallback(
+      const geminiPromise = generateContentWithModelFallback(
         ai,
         expedienteModels,
         (model) => ({
@@ -1518,11 +1669,12 @@ INSTRUCCIONES DE ANÁLISIS PROCESAL PARAGUAYO (Ley N° 1.337/88 Código Procesal
             },
           ],
           config: {
-            systemInstruction:
-              'Eres O.L.G.A., abogada litigante senior experta en derecho procesal civil, laboral y ejecutivo de la República del Paraguay. Analizas documentos y demandas con precisión y devuelves únicamente el JSON estructurado.',
+            systemInstruction: esAbogado
+              ? `${ABOGADO_DOMAIN_LOCK_STATIC}\n\nEres un extractor JSON procesal de Paraguay. Responde únicamente con JSON válido y conciso sin inventar datos.`
+              : 'Eres O.L.G.A., abogada litigante senior experta en derecho procesal civil, laboral y ejecutivo de la República del Paraguay. Analizas documentos y demandas con precisión y devuelves únicamente el JSON estructurado.',
             responseMimeType: 'application/json',
             responseSchema: buildSchema(),
-            maxOutputTokens: 4096,
+            maxOutputTokens: esAbogado ? 1024 : 4096,
             ...(model === 'gemini-4-hydrogen'
               ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
               : {}),
@@ -1531,6 +1683,22 @@ INSTRUCCIONES DE ANÁLISIS PROCESAL PARAGUAYO (Ley N° 1.337/88 Código Procesal
         { logLabel: 'analyze-expediente-pdf', enableOverloadRetry: esAbogado }
       );
 
+      const { response } = esAbogado
+        ? await Promise.race([
+            geminiPromise,
+            new Promise<never>((_, reject) => {
+              analyzeTimer = setTimeout(() => {
+                reject(
+                  new ApiHttpError(
+                    504,
+                    'Tiempo de espera agotado en el servidor al analizar el documento con Gemini.'
+                  )
+                );
+              }, 32000);
+            }),
+          ])
+        : await geminiPromise;
+
       const rawText = (response?.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
       if (rawText) {
         const parsed = JSON.parse(rawText);
@@ -1538,15 +1706,771 @@ INSTRUCCIONES DE ANÁLISIS PROCESAL PARAGUAYO (Ley N° 1.337/88 Código Procesal
         return;
       }
     } catch (err: unknown) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
       const formatted = formatGeminiError(
         err,
         'No se pudo analizar la demanda o cédula en este momento. Intenta nuevamente.'
       );
       res.status(formatted.status).json({ error: formatted.message });
       return;
+    } finally {
+      if (analyzeTimer) {
+        clearTimeout(analyzeTimer);
+      }
     }
 
     res.status(502).json({ error: 'No se pudo analizar la demanda o cédula en este momento. Intenta nuevamente.' });
+  });
+
+  // 4c-bis. Radiografía Jurídica Automática IA de Actuación Procesal (Perfil Abogado - CPC/CPP Paraguay)
+  app.post('/api/gemini/radiografia-actuacion', verifyApiAuth, async (req: Request, res: Response) => {
+    const body = req.body as {
+      fileBase64?: unknown;
+      fileUrl?: unknown;
+      extractedText?: unknown;
+      mimeType?: unknown;
+      fileName?: unknown;
+      fuero?: unknown;
+      tipoActuacion?: unknown;
+      fechaNotificacion?: unknown;
+      rolParte?: unknown;
+      caratula?: unknown;
+      nota?: unknown;
+    };
+
+    const fileName = typeof body?.fileName === 'string' ? body.fileName.trim().slice(0, 180) : undefined;
+    const rawExtractedText = typeof body?.extractedText === 'string' ? body.extractedText.trim() : '';
+    const cleanExtractedText = rawExtractedText ? rawExtractedText.slice(0, 120000) : '';
+    let cleanData = '';
+    let cleanMime = normalizeMime(body?.mimeType, fileName);
+
+    if (cleanExtractedText) {
+      cleanMime = 'application/pdf';
+    } else if (typeof body?.fileBase64 === 'string' && body.fileBase64.trim()) {
+      try {
+        cleanData = cleanBase64Payload(body.fileBase64);
+      } catch (err) {
+        const status = err instanceof ApiHttpError ? err.status : 400;
+        res.status(status).json({ error: (err as Error).message });
+        return;
+      }
+    } else if (typeof body?.fileUrl === 'string' && body.fileUrl.trim()) {
+      const rawUrl = body.fileUrl.trim();
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(rawUrl);
+      } catch {
+        res.status(400).json({ error: 'URL de archivo inválida para reintentar el análisis IA.' });
+        return;
+      }
+      const isAllowedHost =
+        parsedUrl.protocol === 'https:' &&
+        (parsedUrl.hostname === 'firebasestorage.googleapis.com' ||
+          parsedUrl.hostname === 'storage.googleapis.com' ||
+          parsedUrl.hostname.endsWith('.firebasestorage.app'));
+
+      if (!isAllowedHost) {
+        res.status(400).json({ error: 'Origen de archivo no autorizado para análisis remoto.' });
+        return;
+      }
+
+      const dlController = new AbortController();
+      const dlTimeout = setTimeout(() => dlController.abort(), 12000);
+      try {
+        const dlResp = await fetch(parsedUrl.toString(), { signal: dlController.signal });
+        if (!dlResp.ok) {
+          res.status(502).json({
+            error: `No se pudo descargar el archivo desde Storage (HTTP ${dlResp.status}).`,
+          });
+          return;
+        }
+        const ab = await dlResp.arrayBuffer();
+        if (ab.byteLength > 2.5 * 1024 * 1024) {
+          res.status(413).json({
+            error: 'El archivo supera el límite de análisis directo (máx. 2.5 MB). Comprimí el PDF o subí las fojas clave',
+          });
+          return;
+        }
+        cleanData = Buffer.from(ab).toString('base64');
+        const headerMime = dlResp.headers.get('content-type');
+        if (headerMime) {
+          cleanMime = normalizeMime(headerMime, fileName);
+        }
+      } catch (dlErr: any) {
+        res.status(504).json({
+          error:
+            dlErr?.name === 'AbortError'
+              ? 'Tiempo de espera agotado descargando el archivo desde Storage.'
+              : `Error al recuperar el archivo desde Storage: ${dlErr?.message || 'error de red'}`,
+        });
+        return;
+      } finally {
+        clearTimeout(dlTimeout);
+      }
+    } else {
+      res.status(400).json({ error: 'Se requiere el archivo PDF o imagen de la actuación para generar la radiografía.' });
+      return;
+    }
+
+    if (!cleanExtractedText) {
+      const decodedApproxBytes = Math.floor((cleanData.length * 3) / 4);
+      if (decodedApproxBytes > 2.5 * 1024 * 1024 + 4096) {
+        res.status(413).json({
+          error: 'El archivo supera el límite de análisis directo (máx. 2.5 MB). Comprimí el PDF o subí las fojas clave',
+        });
+        return;
+      }
+
+      if (!ALLOWED_MIME_TYPES.has(cleanMime)) {
+        res.status(400).json({ error: `Formato no admitido (${cleanMime}). Sube un PDF o imagen JPG/PNG/WEBP.` });
+        return;
+      }
+    }
+
+    const fuero = typeof body?.fuero === 'string' && body.fuero.trim() ? body.fuero.trim().slice(0, 40) : 'Civil';
+    const tipoActuacionHint =
+      typeof body?.tipoActuacion === 'string' && body.tipoActuacion.trim()
+        ? body.tipoActuacion.trim().slice(0, 50)
+        : '';
+    const rolParte =
+      typeof body?.rolParte === 'string' && body.rolParte.trim() ? body.rolParte.trim().slice(0, 50) : 'Representado';
+    const caratula =
+      typeof body?.caratula === 'string' && body.caratula.trim() ? body.caratula.trim().slice(0, 240) : '';
+    const nota = typeof body?.nota === 'string' && body.nota.trim() ? body.nota.trim().slice(0, 400) : '';
+
+    const todayIso = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Asuncion',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+
+    const rawFechaNotif = typeof body?.fechaNotificacion === 'string' ? body.fechaNotificacion.trim().slice(0, 10) : '';
+    const fechaHint = /^\d{4}-\d{2}-\d{2}$/.test(rawFechaNotif) ? rawFechaNotif : '';
+
+    const VALID_TIPOS_ACTUACION = new Set([
+      'Demanda',
+      'Contestación',
+      'Providencia',
+      'Sentencia',
+      'Carpeta Fiscal',
+      'Otro',
+    ]);
+
+    const normalizeTipoActuacion = (val: unknown): string => {
+      const s = typeof val === 'string' ? val.trim() : '';
+      if (VALID_TIPOS_ACTUACION.has(s)) return s;
+      const low = s.toLowerCase();
+      if (low.includes('demanda')) return 'Demanda';
+      if (low.includes('contestaci')) return 'Contestación';
+      if (low.includes('providencia') || low.includes('resoluci') || low.includes('auto')) return 'Providencia';
+      if (low.includes('sentencia')) return 'Sentencia';
+      if (low.includes('fiscal') || low.includes('imputaci') || low.includes('acusaci')) return 'Carpeta Fiscal';
+      return 'Otro';
+    };
+
+    const addDaysFromBase = (baseIso: string, dias: number, tipoComputo: 'habiles' | 'corridos'): string => {
+      const [y, m, d] = baseIso.split('-').map(Number);
+      if (!y || !m || !d) return baseIso;
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      if (tipoComputo === 'corridos') {
+        dt.setUTCDate(dt.getUTCDate() + dias);
+      } else {
+        let added = 0;
+        while (added < dias) {
+          dt.setUTCDate(dt.getUTCDate() + 1);
+          const dayOfWeek = dt.getUTCDay();
+          if (dayOfWeek !== 0 && dayOfWeek !== 6) {
+            added++;
+          }
+        }
+      }
+      return dt.toISOString().slice(0, 10);
+    };
+
+    let ai: GoogleGenAI;
+    try {
+      ai = getGenAI();
+    } catch (err) {
+      const status = err instanceof ApiHttpError ? err.status : 500;
+      res.status(status).json({ error: (err as Error).message });
+      return;
+    }
+
+    const radiografiaSystemInstruction = `${ABOGADO_RULES_STATIC}
+
+INSTRUCCIONES DE RADIOGRAFÍA PROCESAL PARAGUAYA (JSON ESTRICTO):
+1. "tipoActuacion": Clasifica exactamente como uno de estos 6 valores: "Demanda", "Contestación", "Providencia", "Sentencia", "Carpeta Fiscal" u "Otro".
+2. "fechaNotificacion": Extrae la fecha de notificación, cédula o resolución visible en formato YYYY-MM-DD (si no figura ninguna, devuelve la fecha actual indicada en el contexto).
+3. "notaResumen": 1 sola línea descriptiva clara y concisa (máximo 140 caracteres).
+4. "resumenEjecutivo": Síntesis ejecutiva clara y accionable de lo que dispone, solicita o resuelve el documento (3 a 4 oraciones).
+5. "puntosFuertes": Lista de 2 a 4 puntos fuertes, ventajas procesales o argumentos favorables para nuestra parte.
+6. "falenciasContraparte": Lista de 2 a 4 falencias, omisiones probatorias, vicios procesales o puntos débiles detectados en la contraparte (o riesgos/exigencias procesales si es resolución judicial/fiscal).
+7. "plazoSugerido": Evalúa el plazo procesal aplicable en Paraguay según el fuero y la actuación detectada, contando desde "fechaNotificacion":
+   - Civil (CPC): Traslado demanda ordinaria = 18 días hábiles (Art. 222 CPC); Excepciones ejecutivo = 5 días hábiles (Art. 460 CPC); Pruebas tras contestación = 10 días hábiles (Art. 247 CPC); Reposición = 3 días hábiles (Art. 391 CPC); Apelación = 5 días hábiles (Art. 396 CPC); Incidentes = 5 días hábiles (Art. 184 CPC).
+   - Penal (CPP): Reposición = 3 días (Art. 459 CPP); Apelación general = 5 días (Art. 462 CPP); Apelación especial = 10 días (Art. 468 CPP).
+   - Laboral (CPT): Contestación = 6 días hábiles; Apelación = 3 días hábiles.
+   - Niñez (Ley 1.680/01): Contestación/audiencia = 3 a 6 días; Apelación = 3 días.
+   - Contencioso-Administrativo (Ley 1.462/35): Demanda = 18 días hábiles; Contestación = 18 días hábiles; Apelación = 5 días hábiles.
+   - Si aplica un plazo: "aplicaPlazo": true, "dias": entero positivo, "descripcion": descripción concreta, "titulo": título corto para agenda, "tipoComputo": "habiles" o "corridos", "fechaVencimiento": "YYYY-MM-DD", "fundamentoLegal": norma paraguaya.
+   - Si no aplica plazo: "aplicaPlazo": false, "dias": 0, "descripcion": "Sin plazo procesal perentorio directo", "titulo": "Sin vencimiento procesal directo", "tipoComputo": "habiles", "fechaVencimiento": "", "fundamentoLegal": "".
+
+=== CONTEXTO DINÁMICO DEL EXPEDIENTE ===
+- Carátula: ${caratula || 'No especificada'}
+- Fuero: ${fuero}
+- Rol de nuestra parte: ${rolParte}
+- Fecha actual en Paraguay (usar si no figura fecha en el documento): ${todayIso}
+${tipoActuacionHint && tipoActuacionHint !== 'Otro' ? `- Referencia de tipo: ${tipoActuacionHint}` : ''}
+${fechaHint ? `- Referencia de fecha: ${fechaHint}` : ''}
+${nota ? `- Nota previa: ${nota}` : ''}`;
+
+    const radiografiaModels = ['gemini-4-hydrogen'] as const;
+
+    const radiografiaSchema = {
+      type: Type.OBJECT,
+      properties: {
+        tipoActuacion: {
+          type: Type.STRING,
+          description: 'Uno de: Demanda, Contestación, Providencia, Sentencia, Carpeta Fiscal, Otro',
+        },
+        fechaNotificacion: {
+          type: Type.STRING,
+          description: 'Fecha en formato YYYY-MM-DD detectada en el documento o la fecha actual.',
+        },
+        notaResumen: {
+          type: Type.STRING,
+          description: 'Resumen en 1 línea descriptiva de la actuación.',
+        },
+        resumenEjecutivo: {
+          type: Type.STRING,
+          description: 'Resumen ejecutivo claro de la actuación.',
+        },
+        puntosFuertes: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Puntos fuertes detectados para nuestra parte.',
+        },
+        falenciasContraparte: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Falencias o puntos débiles de la contraparte / riesgos a atacar.',
+        },
+        plazoSugerido: {
+          type: Type.OBJECT,
+          properties: {
+            aplicaPlazo: { type: Type.BOOLEAN },
+            dias: { type: Type.INTEGER },
+            descripcion: { type: Type.STRING },
+            titulo: { type: Type.STRING },
+            tipoComputo: { type: Type.STRING, description: 'habiles o corridos' },
+            fechaVencimiento: { type: Type.STRING, description: 'YYYY-MM-DD' },
+            fundamentoLegal: { type: Type.STRING },
+          },
+          required: [
+            'aplicaPlazo',
+            'dias',
+            'descripcion',
+            'titulo',
+            'tipoComputo',
+            'fechaVencimiento',
+            'fundamentoLegal',
+          ],
+        },
+      },
+      required: [
+        'tipoActuacion',
+        'fechaNotificacion',
+        'notaResumen',
+        'resumenEjecutivo',
+        'puntosFuertes',
+        'falenciasContraparte',
+        'plazoSugerido',
+      ],
+    };
+
+    const SERVER_GEMINI_TIMEOUT_MS = 38000;
+    let serverTimer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      const geminiParts = cleanExtractedText
+        ? [
+            {
+              text: `Analiza el siguiente texto extraído de la actuación procesal (${fileName || 'Documento PDF'}) y devuelve EXCLUSIVAMENTE el JSON estructurado.\n\n=== TEXTO EXTRAÍDO DEL PDF EXTENSO ===\n${cleanExtractedText}`,
+            },
+          ]
+        : [
+            { text: 'Analiza este documento judicial/procesal adjunto y devuelve EXCLUSIVAMENTE el JSON estructurado.' },
+            { inlineData: { data: cleanData, mimeType: cleanMime } },
+          ];
+
+      const geminiPromise = generateContentWithModelFallback(
+        ai,
+        radiografiaModels,
+        (model) => ({
+          contents: [
+            {
+              role: 'user',
+              parts: geminiParts,
+            },
+          ],
+          config: {
+            systemInstruction: radiografiaSystemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: radiografiaSchema,
+            ...(model === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+          },
+        }),
+        { logLabel: 'radiografia-actuacion', enableOverloadRetry: true }
+      );
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        serverTimer = setTimeout(() => {
+          reject(new ApiHttpError(504, 'Tiempo de espera agotado en el servidor (38s) al analizar con Gemini.'));
+        }, SERVER_GEMINI_TIMEOUT_MS);
+      });
+
+      const { response } = await Promise.race([geminiPromise, timeoutPromise]);
+
+      const rawText = (response?.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Gemini devolvió una respuesta vacía para esta actuación.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText);
+      const cleanStr = (v: unknown) => (typeof v === 'string' ? limpiarLatexJuridicoServer(v).trim() : '');
+      const cleanArr = (arr: unknown): string[] =>
+        Array.isArray(arr)
+          ? arr.map((x) => cleanStr(x)).filter(Boolean).slice(0, 6)
+          : [];
+
+      const detectedTipo = normalizeTipoActuacion(parsed?.tipoActuacion);
+      const rawDetectedFecha = cleanStr(parsed?.fechaNotificacion).slice(0, 10);
+      const detectedFecha = /^\d{4}-\d{2}-\d{2}$/.test(rawDetectedFecha) ? rawDetectedFecha : todayIso;
+      const notaResumen = cleanStr(parsed?.notaResumen).slice(0, 220) || `${detectedTipo} analizada (${detectedFecha})`;
+
+      const rawPlazo = parsed?.plazoSugerido && typeof parsed.plazoSugerido === 'object' ? parsed.plazoSugerido : null;
+      const diasNum = Math.max(0, Math.round(Number(rawPlazo?.dias ?? rawPlazo?.diasPlazo) || 0));
+      const aplica = Boolean(rawPlazo?.aplicaPlazo) && diasNum > 0;
+      const tipoComputo: 'habiles' | 'corridos' =
+        String(rawPlazo?.tipoComputo || '').toLowerCase() === 'corridos' ? 'corridos' : 'habiles';
+      const rawVenc = cleanStr(rawPlazo?.fechaVencimiento).slice(0, 10);
+      const computedVenc = aplica
+        ? /^\d{4}-\d{2}-\d{2}$/.test(rawVenc)
+          ? rawVenc
+          : addDaysFromBase(detectedFecha, diasNum, tipoComputo)
+        : '';
+      const descripcionPlazo =
+        cleanStr(rawPlazo?.descripcion) ||
+        cleanStr(rawPlazo?.titulo) ||
+        (aplica ? `Plazo de ${diasNum} días (${detectedTipo})` : 'Sin vencimiento procesal directo');
+      const tituloPlazo = cleanStr(rawPlazo?.titulo) || descripcionPlazo.slice(0, 90);
+      const puntosFuertes = cleanArr(parsed?.puntosFuertes ?? parsed?.puntosFortaleza);
+
+      res.json({
+        data: {
+          tipoActuacion: detectedTipo,
+          fechaNotificacion: detectedFecha,
+          notaResumen,
+          resumenEjecutivo: cleanStr(parsed?.resumenEjecutivo) || 'Actuación procesal analizada.',
+          puntosFuertes,
+          puntosFortaleza: puntosFuertes,
+          falenciasContraparte: cleanArr(parsed?.falenciasContraparte),
+          plazoSugerido: aplica
+            ? {
+                aplicaPlazo: true,
+                dias: diasNum,
+                descripcion: descripcionPlazo,
+                titulo: tituloPlazo,
+                diasPlazo: diasNum,
+                tipoComputo,
+                fechaVencimiento: computedVenc,
+                fundamentoLegal: cleanStr(rawPlazo?.fundamentoLegal),
+              }
+            : null,
+          generadaAt: new Date().toISOString(),
+        },
+      });
+      return;
+    } catch (err: unknown) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      const status = extractUpstreamStatus(err);
+      const rawMsg = typeof (err as any)?.message === 'string' ? (err as any).message.trim() : '';
+      const safeMessage =
+        rawMsg && !rawMsg.startsWith('{') && !/AIza/i.test(rawMsg)
+          ? rawMsg
+          : formatGeminiError(err, 'No se pudo generar la radiografía jurídica de la actuación.').message;
+      res.status(status).json({ error: safeMessage });
+      return;
+    } finally {
+      if (serverTimer) {
+        clearTimeout(serverTimer);
+      }
+    }
+  });
+
+  // 4c-ter. Chat IA del Expediente con Memoria Aislada (Perfil Abogado - CPC/CPP Paraguay)
+  app.post('/api/gemini/expediente-chat', verifyApiAuth, async (req: Request, res: Response) => {
+    const body = req.body as {
+      expediente?: Record<string, unknown>;
+      actuaciones?: unknown;
+      historialChat?: unknown;
+      pregunta?: unknown;
+      modoEdicion?: unknown;
+      tituloActual?: unknown;
+      textoActual?: unknown;
+      instruccion?: unknown;
+    };
+
+    const exp = body?.expediente && typeof body.expediente === 'object' ? body.expediente : null;
+    const caratula = stripBase64BlobsServer(exp?.caratula, 260);
+    const fuero = stripBase64BlobsServer(exp?.fuero, 40) || 'Civil';
+    const pregunta = stripBase64BlobsServer(body?.pregunta, 2500);
+    const isModoEdicion = body?.modoEdicion === 'editar_escrito';
+    const tituloActualEdicion = stripBase64BlobsServer(body?.tituloActual, 200) || 'Escrito Judicial';
+    const textoActualEdicion = stripBase64BlobsServer(body?.textoActual, 30000);
+    const instruccionEdicion = stripBase64BlobsServer(body?.instruccion, 2000);
+
+    if (!caratula) {
+      res.status(400).json({ error: 'Se requieren los datos del expediente (carátula y fuero) para consultar el chat.' });
+      return;
+    }
+    if (!pregunta && !(isModoEdicion && textoActualEdicion && instruccionEdicion)) {
+      res.status(400).json({ error: 'Escribe una consulta antes de enviar al Chat IA del expediente.' });
+      return;
+    }
+
+    const nroExpediente = stripBase64BlobsServer(exp?.nroExpediente, 60);
+    const anio = stripBase64BlobsServer(exp?.anio, 12);
+    const juzgado = stripBase64BlobsServer(exp?.juzgado, 140);
+    const tipoJuicio = stripBase64BlobsServer(exp?.tipoJuicio, 60);
+    const rolParte = stripBase64BlobsServer(exp?.rolParte, 60);
+    const estado = stripBase64BlobsServer(exp?.estado, 60);
+
+    const rawActs = Array.isArray(body?.actuaciones) ? body.actuaciones.slice(0, 40) : [];
+    const actuacionesTexto =
+      rawActs.length === 0
+        ? 'No hay actuaciones cargadas todavía en la Bóveda de este expediente.'
+        : rawActs
+            .map((rawAct: any, idx: number) => {
+              if (!rawAct || typeof rawAct !== 'object') return '';
+              const tipo = stripBase64BlobsServer(rawAct.tipoActuacion, 50) || 'Otro';
+              const fecha = stripBase64BlobsServer(rawAct.fechaNotificacion, 10) || 'sin fecha';
+              const archivo = stripBase64BlobsServer(rawAct.archivoNombre, 180) || 'Documento';
+              const nota = stripBase64BlobsServer(rawAct.notaResumen, 500);
+              const resumen = stripBase64BlobsServer(rawAct.resumenEjecutivo, 2500);
+              const fuertes = Array.isArray(rawAct.puntosFuertes)
+                ? rawAct.puntosFuertes.map((s: unknown) => stripBase64BlobsServer(s, 400)).filter(Boolean)
+                : [];
+              const falencias = Array.isArray(rawAct.falenciasContraparte)
+                ? rawAct.falenciasContraparte.map((s: unknown) => stripBase64BlobsServer(s, 400)).filter(Boolean)
+                : [];
+              const plazo =
+                rawAct.plazoSugerido && rawAct.plazoSugerido.aplicaPlazo
+                  ? `${rawAct.plazoSugerido.dias || ''} días (${stripBase64BlobsServer(rawAct.plazoSugerido.descripcion, 300)}) — Vence: ${stripBase64BlobsServer(rawAct.plazoSugerido.fechaVencimiento, 20) || 's/d'}${rawAct.plazoSugerido.fundamentoLegal ? ` [${stripBase64BlobsServer(rawAct.plazoSugerido.fundamentoLegal, 200)}]` : ''}`
+                  : 'Sin plazo perentorio detectado';
+
+              return [
+                `Actuación #${idx + 1}: [${tipo}] Fecha notificación: ${fecha} | Archivo: ${archivo}`,
+                nota ? `  - Nota/Síntesis: ${nota}` : '',
+                resumen ? `  - Resumen Ejecutivo IA: ${resumen}` : '  - Radiografía IA aún no disponible para este documento.',
+                fuertes.length ? `  - Puntos Fuertes: ${fuertes.join('; ')}` : '',
+                falencias.length ? `  - Falencias / Puntos Débiles: ${falencias.join('; ')}` : '',
+                `  - Plazo Sugerido: ${plazo}`,
+              ]
+                .filter(Boolean)
+                .join('\n');
+            })
+            .filter(Boolean)
+            .join('\n\n');
+
+    // Solo últimos 10 mensajes, estrictamente en texto plano (nunca base64 crudo)
+    const rawHistory = Array.isArray(body?.historialChat) ? body.historialChat.slice(-10) : [];
+    const historialContents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+    for (const item of rawHistory) {
+      if (!item || typeof item !== 'object') continue;
+      const text = stripBase64BlobsServer((item as any).content, 4000);
+      if (!text) continue;
+      const role: 'user' | 'model' = (item as any).role === 'assistant' ? 'model' : 'user';
+      if (historialContents.length > 0 && historialContents[historialContents.length - 1].role === role) {
+        historialContents[historialContents.length - 1].parts.push({ text });
+      } else {
+        historialContents.push({ role, parts: [{ text }] });
+      }
+    }
+    if (historialContents.length > 0 && historialContents[historialContents.length - 1].role === 'user') {
+      historialContents.pop();
+    }
+    while (historialContents.length > 0 && historialContents[0].role === 'model') {
+      historialContents.shift();
+    }
+
+    let ai: GoogleGenAI;
+    try {
+      ai = getGenAI();
+    } catch (err) {
+      const status = err instanceof ApiHttpError ? err.status : 500;
+      res.status(status).json({ error: (err as Error).message });
+      return;
+    }
+
+    const dynamicCaseContext = `=== CONTEXTO DINÁMICO DEL EXPEDIENTE ACTUAL (MEMORIA AISLADA) ===
+Carátula: ${caratula}
+N.º de Expediente: ${nroExpediente ? `${nroExpediente}${anio ? `/${anio}` : ''}` : 'No consta'}
+Fuero: ${fuero}
+Juzgado / Fiscalía: ${juzgado || 'No consta'}
+Tipo de Juicio: ${tipoJuicio || 'No consta'}
+Rol de nuestra parte: ${rolParte || 'No consta'}
+Estado actual: ${estado || 'En trámite'}
+
+=== ACTUACIONES Y RADIOGRAFÍAS JURÍDICAS CARGADAS EN LA BÓVEDA DE ESTE EXPEDIENTE ===
+${actuacionesTexto}`;
+
+    // Bloque estático al inicio para maximizar caché de contexto + datos dinámicos del expediente después
+    const systemInstructionStrict = isModoEdicion
+      ? `${ABOGADO_RULES_STATIC}
+
+REGLAS ESPECÍFICAS DEL MODO EDITOR DE ESCRITOS:
+- Tu única tarea es editar, corregir o mejorar el BORRADOR ACTUAL DEL ESCRITO según la INSTRUCCIÓN DE EDICIÓN DEL ABOGADO y el contexto exclusivo de este expediente.
+- Devuelve EXCLUSIVAMENTE el texto completo y actualizado del escrito judicial listo para presentar o seguir editando.
+- NO incluyas saludos, introducciones, explicaciones ni notas finales fuera del escrito.
+- NO uses sintaxis Markdown (sin **, sin ##, sin \`\`\`).
+
+${dynamicCaseContext}`
+      : `${ABOGADO_RULES_STATIC}
+
+REGLAS ESPECÍFICAS DEL CHAT DEL EXPEDIENTE:
+- Si te piden un borrador de escrito judicial, entrégalo listo para copiar, usando "[COMPLETAR DATO FALTANTE]" donde falte un dato no obrante en la Bóveda.
+
+${dynamicCaseContext}`;
+
+    const userMessageContent =
+      isModoEdicion && textoActualEdicion && instruccionEdicion
+        ? `=== TÍTULO DEL ESCRITO ===\n${tituloActualEdicion}\n\n=== BORRADOR ACTUAL DEL ESCRITO ===\n${textoActualEdicion}\n\n=== INSTRUCCIÓN DE EDICIÓN DEL ABOGADO ===\n${instruccionEdicion}`
+        : pregunta;
+
+    const chatModels = ['gemini-4-hydrogen'] as const;
+    const SERVER_CHAT_TIMEOUT_MS = 40000;
+    let chatTimer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      const contents =
+        isModoEdicion && textoActualEdicion
+          ? [{ role: 'user' as const, parts: [{ text: userMessageContent }] }]
+          : [
+              ...historialContents,
+              { role: 'user' as const, parts: [{ text: userMessageContent }] },
+            ];
+
+      const geminiPromise = generateContentWithModelFallback(
+        ai,
+        chatModels,
+        (model) => ({
+          contents,
+          config: {
+            systemInstruction: systemInstructionStrict,
+            ...(model === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+          },
+        }),
+        { logLabel: 'expediente-chat', enableOverloadRetry: true }
+      );
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        chatTimer = setTimeout(() => {
+          reject(new ApiHttpError(504, 'Tiempo de espera agotado (40s) consultando el Chat IA del expediente.'));
+        }, SERVER_CHAT_TIMEOUT_MS);
+      });
+
+      const { response } = await Promise.race([geminiPromise, timeoutPromise]);
+      const cleanReply = limpiarLatexJuridicoServer(String(response?.text || '').trim());
+      if (!cleanReply) {
+        res.status(502).json({ error: 'Gemini devolvió una respuesta vacía para esta consulta.' });
+        return;
+      }
+
+      res.json({ text: cleanReply, data: { text: cleanReply } });
+      return;
+    } catch (err: unknown) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      const status = extractUpstreamStatus(err);
+      const rawMsg = typeof (err as any)?.message === 'string' ? (err as any).message.trim() : '';
+      const safeMessage =
+        rawMsg && !rawMsg.startsWith('{') && !/AIza/i.test(rawMsg)
+          ? rawMsg
+          : formatGeminiError(err, 'No se pudo procesar la consulta del expediente en este momento.').message;
+      res.status(status).json({ error: safeMessage });
+      return;
+    } finally {
+      if (chatTimer) {
+        clearTimeout(chatTimer);
+      }
+    }
+  });
+
+  // 4c-quater. Asistente de Edición IA en vivo para Escritos de un Expediente (Perfil Abogado)
+  app.post('/api/gemini/editar-escrito-expediente', verifyApiAuth, async (req: Request, res: Response) => {
+    const body = req.body as {
+      expediente?: Record<string, unknown>;
+      actuaciones?: unknown;
+      tituloActual?: unknown;
+      textoActual?: unknown;
+      instruccion?: unknown;
+    };
+
+    const exp = body?.expediente && typeof body.expediente === 'object' ? body.expediente : null;
+    const caratula = stripBase64BlobsServer(exp?.caratula, 260);
+    const fuero = stripBase64BlobsServer(exp?.fuero, 40) || 'Civil';
+    const tituloActual = stripBase64BlobsServer(body?.tituloActual, 200) || 'Escrito Judicial';
+    const textoActual = stripBase64BlobsServer(body?.textoActual, 30000);
+    const instruccion = stripBase64BlobsServer(body?.instruccion, 2000);
+
+    if (!caratula) {
+      res.status(400).json({ error: 'Se requiere la carátula del expediente para contextualizar la edición.' });
+      return;
+    }
+    if (!textoActual) {
+      res.status(400).json({ error: 'El cuerpo del escrito está vacío; escribí o cargá un borrador antes de pedir ajustes a la IA.' });
+      return;
+    }
+    if (!instruccion) {
+      res.status(400).json({ error: 'Indicá qué ajuste querés que realice O.L.G.A. sobre el escrito.' });
+      return;
+    }
+
+    const nroExpediente = stripBase64BlobsServer(exp?.nroExpediente, 60);
+    const anio = stripBase64BlobsServer(exp?.anio, 12);
+    const juzgado = stripBase64BlobsServer(exp?.juzgado, 140);
+    const tipoJuicio = stripBase64BlobsServer(exp?.tipoJuicio, 60);
+    const rolParte = stripBase64BlobsServer(exp?.rolParte, 60);
+    const estado = stripBase64BlobsServer(exp?.estado, 60);
+
+    const rawActs = Array.isArray(body?.actuaciones) ? body.actuaciones.slice(0, 30) : [];
+    const actuacionesTexto =
+      rawActs.length === 0
+        ? 'No hay actuaciones cargadas todavía en la Bóveda de este expediente.'
+        : rawActs
+            .map((rawAct: any, idx: number) => {
+              if (!rawAct || typeof rawAct !== 'object') return '';
+              const tipo = stripBase64BlobsServer(rawAct.tipoActuacion, 50) || 'Otro';
+              const fecha = stripBase64BlobsServer(rawAct.fechaNotificacion, 10) || 'sin fecha';
+              const nota = stripBase64BlobsServer(rawAct.notaResumen, 500);
+              const resumen = stripBase64BlobsServer(rawAct.resumenEjecutivo, 2500);
+              return [
+                `Actuación #${idx + 1}: [${tipo}] Fecha: ${fecha}`,
+                nota ? `  - Nota: ${nota}` : '',
+                resumen ? `  - Resumen IA: ${resumen}` : '',
+              ]
+                .filter(Boolean)
+                .join('\n');
+            })
+            .filter(Boolean)
+            .join('\n');
+
+    let ai: GoogleGenAI;
+    try {
+      ai = getGenAI();
+    } catch (err) {
+      const status = err instanceof ApiHttpError ? err.status : 500;
+      res.status(status).json({ error: (err as Error).message });
+      return;
+    }
+
+    const systemInstruction = `${ABOGADO_RULES_STATIC}
+
+REGLAS ESPECÍFICAS DEL EDITOR DE ESCRITOS:
+1. Tu única tarea es editar, corregir o mejorar el ESCRITO JUDICIAL ACTUAL según la INSTRUCCIÓN DEL ABOGADO y el contexto exclusivo de este expediente.
+2. Devuelve EXCLUSIVAMENTE el texto completo y actualizado del escrito judicial listo para presentar o seguir editando.
+3. NO incluyas saludos, introducciones, explicaciones, comentarios finales, notas ni advertencias fuera del escrito.
+4. NO uses sintaxis Markdown (sin **, sin ##, sin \`\`\`).
+5. Conservá la estructura formal forense paraguaya (Objeto, Juzgado/Destinatario, Hechos, Derecho, Petitorio y cierre formal según corresponda).
+
+=== CONTEXTO DINÁMICO DEL EXPEDIENTE ===
+Carátula: ${caratula}
+N.º de Expediente: ${nroExpediente ? `${nroExpediente}${anio ? `/${anio}` : ''}` : 'No consta'}
+Fuero: ${fuero}
+Juzgado / Fiscalía: ${juzgado || 'No consta'}
+Tipo de Juicio: ${tipoJuicio || 'No consta'}
+Rol de nuestra parte: ${rolParte || 'No consta'}
+Estado actual: ${estado || 'En trámite'}
+
+=== ACTUACIONES DE LA BÓVEDA ===
+${actuacionesTexto}`;
+
+    const userPrompt = `=== TÍTULO DEL ESCRITO ===
+${tituloActual}
+
+=== BORRADOR ACTUAL DEL ESCRITO ===
+${textoActual}
+
+=== INSTRUCCIÓN DE EDICIÓN DEL ABOGADO ===
+${instruccion}`;
+
+    const models = ['gemini-4-hydrogen'] as const;
+    const SERVER_EDIT_TIMEOUT_MS = 40000;
+    let editTimer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      const geminiPromise = generateContentWithModelFallback(
+        ai,
+        models,
+        (model) => ({
+          contents: [{ role: 'user' as const, parts: [{ text: userPrompt }] }],
+          config: {
+            systemInstruction,
+            ...(model === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+          },
+        }),
+        { logLabel: 'editar-escrito-expediente', enableOverloadRetry: true }
+      );
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        editTimer = setTimeout(() => {
+          reject(new ApiHttpError(504, 'Tiempo de espera agotado (40s) al editar el escrito con IA.'));
+        }, SERVER_EDIT_TIMEOUT_MS);
+      });
+
+      const { response } = await Promise.race([geminiPromise, timeoutPromise]);
+      const cleanText = limpiarLatexJuridicoServer(String(response?.text || '').trim());
+      if (!cleanText) {
+        res.status(502).json({ error: 'Gemini devolvió una respuesta vacía al editar el escrito.' });
+        return;
+      }
+
+      res.json({ text: cleanText, data: { text: cleanText } });
+      return;
+    } catch (err: unknown) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      const status = extractUpstreamStatus(err);
+      const rawMsg = typeof (err as any)?.message === 'string' ? (err as any).message.trim() : '';
+      const safeMessage =
+        rawMsg && !rawMsg.startsWith('{') && !/AIza/i.test(rawMsg)
+          ? rawMsg
+          : formatGeminiError(err, 'No se pudo aplicar el ajuste IA al escrito en este momento.').message;
+      res.status(status).json({ error: safeMessage });
+      return;
+    } finally {
+      if (editTimer) {
+        clearTimeout(editTimer);
+      }
+    }
   });
 
   // 4d. Redacción IA de Escritos Judiciales (Contestación de Demanda o Impulso Procesal)
@@ -1750,7 +2674,7 @@ REGLAS DE CALIDAD LINGÜÍSTICA Y JURISDICCIÓN PARAGUAYA (OBLIGATORIAS):
 - Adapta cualquier denominación de juzgado o término procesal extranjero que aparezca en el documento base a la jurisdicción paraguaya (por ejemplo: Juzgado de Primera Instancia en lo Civil y Comercial, Juzgado de Primera Instancia en lo Laboral o Juzgado de Paz, según corresponda).${formatoAbogadoExtra}
 ${instruccionesAdicionales ? `- Indicaciones específicas del caso: ${instruccionesAdicionales}` : ''}`;
 
-    const judicialModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+    const judicialModels = ['gemini-4-hydrogen'] as const;
 
     try {
       const { response } = await generateContentWithModelFallback(
@@ -1760,7 +2684,7 @@ ${instruccionesAdicionales ? `- Indicaciones específicas del caso: ${instruccio
           contents: [{ role: 'user', parts: [{ text: promptText }] }],
           config: {
             systemInstruction: esAbogado
-              ? 'Eres O.L.G.A., abogada litigante senior de la República del Paraguay. Redactas escritos judiciales impecables con ortografía estricta en español y adaptados al Poder Judicial del Paraguay (Juzgados de Primera Instancia y Juzgados de Paz). Aprovechas toda la memoria acumulada del expediente diferenciando lo alegado/ofrecido por la parte adversa frente a nuestra parte. Prohibido usar etiquetas HTML (<br>, <p>, <div>, &nbsp;), bloques de código markdown (```), o sintaxis LaTeX como $N^{\\circ}$ (usa siempre "N.º"). Entrega únicamente el texto completo del escrito judicial listo para editar e imprimir, sin cortar títulos.'
+              ? `${ABOGADO_RULES_STATIC}\n\nREGLAS DE REDACCIÓN JUDICIAL:\n- Redacta escritos judiciales impecables adaptados al Poder Judicial del Paraguay (Juzgados de Primera Instancia y Juzgados de Paz).\n- Aprovecha toda la memoria acumulada del expediente diferenciando lo alegado/ofrecido por la parte adversa frente a nuestra parte.\n- Prohibido usar etiquetas HTML (<br>, <p>, <div>, &nbsp;) o bloques de código markdown (\`\`\`). Entrega únicamente el texto completo del escrito judicial listo para editar e imprimir, sin cortar títulos.`
               : 'Eres O.L.G.A., abogada litigante senior de la República del Paraguay. Redactas escritos judiciales impecables con ortografía estricta en español y adaptados al Poder Judicial del Paraguay (Juzgados de Primera Instancia y Juzgados de Paz). Prohibido usar etiquetas HTML (<br>, <p>, <div>, &nbsp;) o bloques de código markdown (```). Entrega únicamente el texto completo del escrito judicial listo para editar e imprimir.',
             maxOutputTokens: esAbogado ? 8192 : 4096,
             ...(model === 'gemini-4-hydrogen'
@@ -1907,11 +2831,49 @@ REGLAS DE EXTRACCIÓN:
         res.status(400).json({ error: 'workspaceId inválido o requerido.' });
         return;
       }
+
       const data = await callWhatsAppEngine(`/connect/${encodeURIComponent(workspaceId)}`, 'POST');
+      let latest = normalizeWaStatusEntry(data, 'connecting');
+      waStatusMemoryCache.set(workspaceId, latest);
+
+      // Si el motor aún no emitió el QR, esperar hasta 8s revisando cada 500ms en memoria (y consultando al motor de forma espaciada)
+      if (!latest.qr && latest.status !== 'connected') {
+        const waitStartedAt = Date.now();
+        const MAX_WAIT_MS = 8000;
+        const CHECK_INTERVAL_MS = 500;
+        let lastUpstreamStatusAt = Date.now();
+
+        while (Date.now() - waitStartedAt < MAX_WAIT_MS) {
+          await new Promise((resolve) => setTimeout(resolve, CHECK_INTERVAL_MS));
+
+          const memEntry = waStatusMemoryCache.get(workspaceId);
+          if (memEntry && (memEntry.qr || memEntry.status === 'connected')) {
+            latest = memEntry;
+            break;
+          }
+
+          if (Date.now() - lastUpstreamStatusAt >= 1000) {
+            lastUpstreamStatusAt = Date.now();
+            try {
+              const refreshed = await fetchAndCacheWaStatus(workspaceId, { bypassCache: true });
+              latest = refreshed;
+              if (refreshed.qr || refreshed.status === 'connected') {
+                break;
+              }
+            } catch (pollErr: unknown) {
+              // Si el motor responde 429 durante la espera interna, cortar la espera y devolver el estado actual
+              if (pollErr instanceof ApiHttpError && pollErr.status === 429) {
+                break;
+              }
+            }
+          }
+        }
+      }
+
       res.json({
-        status: data.status ?? 'connecting',
-        qr: data.qr ?? null,
-        phone: data.phone ?? null,
+        status: latest.status,
+        qr: latest.qr,
+        phone: latest.phone,
       });
     } catch (err: unknown) {
       const status = err instanceof ApiHttpError ? err.status : 500;
@@ -1927,11 +2889,11 @@ REGLAS DE EXTRACCIÓN:
         res.status(400).json({ error: 'workspaceId inválido o requerido.' });
         return;
       }
-      const data = await callWhatsAppEngine(`/status/${encodeURIComponent(workspaceId)}`, 'GET');
+      const entry = await fetchAndCacheWaStatus(workspaceId);
       res.json({
-        status: data.status ?? 'disconnected',
-        qr: data.qr ?? null,
-        phone: data.phone ?? null,
+        status: entry.status,
+        qr: entry.qr,
+        phone: entry.phone,
       });
     } catch (err: unknown) {
       const status = err instanceof ApiHttpError ? err.status : 500;
@@ -2996,6 +3958,20 @@ REGLAS DE EXTRACCIÓN:
   // 404 explícito para cualquier ruta /api no registrada
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Ruta de API no encontrada.' });
+  });
+
+  // Middleware de error JSON estricto para /api (evita que Express devuelva HTML ante JSON inválido o payload excesivo)
+  app.use('/api', (err: any, _req: Request, res: Response, _next: NextFunction) => {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+    const message =
+      err?.type === 'entity.too.large'
+        ? 'La solicitud supera el tamaño máximo permitido. Enviá únicamente texto resumido.'
+        : typeof err?.message === 'string' && err.message.trim()
+          ? err.message.trim()
+          : 'Error interno en el servidor de API.';
+    if (!res.headersSent) {
+      res.status(status).json({ error: message });
+    }
   });
 
   if (!IS_PRODUCTION) {

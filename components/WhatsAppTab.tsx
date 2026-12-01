@@ -437,6 +437,21 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
   const [isConnecting, setIsConnecting] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const qrRetryTimersRef = useRef<number[]>([]);
+
+  const clearQrRetryTimers = useCallback(() => {
+    if (qrRetryTimersRef.current.length > 0) {
+      qrRetryTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+      qrRetryTimersRef.current = [];
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearQrRetryTimers();
+    };
+  }, [clearQrRetryTimers]);
+
   const [qrRedirectNotice, setQrRedirectNotice] = useState<string | null>(() => {
     try {
       const msg = sessionStorage.getItem('olga_wa_qr_notice');
@@ -752,32 +767,64 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
         setIsRefreshing(true);
       }
 
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => {
+        controller.abort();
+      }, 15000);
+
       try {
         const headers = await getAuthHeaders(false);
         const res = await fetch(`/api/whatsapp/status/${encodeURIComponent(workspaceId)}`, {
           method: 'GET',
           headers,
+          signal: controller.signal,
         });
         const data: WhatsAppStatusPayload = await res.json().catch(() => ({}));
 
+        if (res.status === 429 || res.status === 504) {
+          throw new Error(
+            'El servicio de WhatsApp está saturado o no respondió a tiempo. Esperá 15 segundos e intentá nuevamente.'
+          );
+        }
+
         if (!res.ok) {
-          throw new Error(data.error || 'No se pudo consultar el estado de WhatsApp.');
+          const rawErr = typeof data.error === 'string' ? data.error : '';
+          if (/\b429\b|too many requests|rate limit|saturad/i.test(rawErr)) {
+            throw new Error(
+              'El servicio de WhatsApp está saturado o no respondió a tiempo. Esperá 15 segundos e intentá nuevamente.'
+            );
+          }
+          throw new Error(rawErr || 'No se pudo consultar el estado de WhatsApp.');
         }
 
         const nextStatus = normalizeStatus(data.status);
+        const nextQr = normalizeQrImageSrc(data.qr ?? null);
+        if (nextQr || nextStatus === 'connected') {
+          clearQrRetryTimers();
+        }
         setStatus(nextStatus);
-        setQrCode(normalizeQrImageSrc(data.qr ?? null));
+        setQrCode(nextQr);
         setLinkedPhone(data.phone ? String(data.phone) : null);
         setErrorMsg(null);
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : 'Error al consultar el estado de WhatsApp.';
-        setErrorMsg(message);
+        clearQrRetryTimers();
+        const isAbort =
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && (err.name === 'AbortError' || /aborted|timeout/i.test(err.message)));
+        const rawMessage = err instanceof Error ? err.message : '';
+        const isRateLimit = /\b429\b|too many requests|rate limit|saturad/i.test(rawMessage);
+        setErrorMsg(
+          isAbort || isRateLimit
+            ? 'El servicio de WhatsApp está saturado o no respondió a tiempo. Esperá 15 segundos e intentá nuevamente.'
+            : rawMessage || 'Error al consultar el estado de WhatsApp.'
+        );
       } finally {
+        window.clearTimeout(timeoutId);
         setIsInitialLoading(false);
         setIsRefreshing(false);
       }
     },
-    [workspaceId]
+    [workspaceId, clearQrRetryTimers]
   );
 
   const fetchInbox = useCallback(
@@ -822,28 +869,13 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
     [workspaceId]
   );
 
-  // Consulta inicial de estado al montar o cambiar de workspaceId
+  // Consulta inicial única de estado al montar o cambiar de workspaceId (sin bucles ni polling)
   useEffect(() => {
     setIsInitialLoading(true);
     fetchStatus(true);
   }, [fetchStatus]);
 
-  // Polling automático cada 3 segundos mientras espera escaneo QR
-  useEffect(() => {
-    if (!workspaceId || (status !== 'qr_ready' && status !== 'connecting')) {
-      return;
-    }
-
-    const intervalId = window.setInterval(() => {
-      fetchStatus(true);
-    }, 3000);
-
-    return () => {
-      window.clearInterval(intervalId);
-    };
-  }, [status, workspaceId, fetchStatus]);
-
-  // Polling automático cada 5 segundos de la Bandeja Inteligente cuando está conectado
+  // Carga de la Bandeja Inteligente únicamente cuando la sesión ya está conectada
   useEffect(() => {
     if (!workspaceId || status !== 'connected') {
       return;
@@ -854,7 +886,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
 
     const intervalId = window.setInterval(() => {
       fetchInbox(true);
-    }, 5000);
+    }, 30000);
 
     return () => {
       window.clearInterval(intervalId);
@@ -1229,9 +1261,17 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
 
   const handleConnect = async () => {
     if (!workspaceId || isConnecting) return;
+    clearQrRetryTimers();
     setIsConnecting(true);
     setErrorMsg(null);
     setSendSuccessMsg(null);
+
+    const WA_BUSY_MSG =
+      'El servicio de WhatsApp está saturado o no respondió a tiempo. Esperá 15 segundos e intentá nuevamente.';
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, 15000);
 
     try {
       const headers = await getAuthHeaders(true);
@@ -1239,21 +1279,50 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
         method: 'POST',
         headers,
         body: JSON.stringify({ workspaceId }),
+        signal: controller.signal,
       });
       const data: WhatsAppStatusPayload = await res.json().catch(() => ({}));
 
+      if (res.status === 429 || res.status === 504) {
+        throw new Error(WA_BUSY_MSG);
+      }
+
       if (!res.ok) {
-        throw new Error(data.error || 'No se pudo iniciar la vinculación con WhatsApp.');
+        const rawErr = typeof data.error === 'string' ? data.error : '';
+        if (/\b429\b|too many requests|rate limit|saturad/i.test(rawErr)) {
+          throw new Error(WA_BUSY_MSG);
+        }
+        throw new Error(rawErr || 'No se pudo iniciar la vinculación con WhatsApp.');
       }
 
       const nextStatus = normalizeStatus(data.status || 'connecting');
+      const nextQr = normalizeQrImageSrc(data.qr ?? null);
       setStatus(nextStatus);
-      setQrCode(normalizeQrImageSrc(data.qr ?? null));
+      setQrCode(nextQr);
       setLinkedPhone(data.phone ? String(data.phone) : null);
+
+      if (nextStatus === 'connecting' && !nextQr) {
+        const timer3s = window.setTimeout(() => {
+          void fetchStatus(true);
+        }, 3000);
+        const timer6s = window.setTimeout(() => {
+          qrRetryTimersRef.current = [];
+          void fetchStatus(true);
+        }, 6000);
+        qrRetryTimersRef.current = [timer3s, timer6s];
+      }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Error al generar el código QR.';
-      setErrorMsg(message);
+      clearQrRetryTimers();
+      const isAbort =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && (err.name === 'AbortError' || /aborted|timeout/i.test(err.message)));
+      const rawMessage = err instanceof Error ? err.message : '';
+      const isRateLimit = /\b429\b|too many requests|rate limit|saturad/i.test(rawMessage);
+
+      setErrorMsg(isAbort || isRateLimit ? WA_BUSY_MSG : rawMessage || 'Error al generar el código QR.');
+      setStatus((prev) => (prev === 'connecting' && !qrCode ? 'disconnected' : prev));
     } finally {
+      window.clearTimeout(timeoutId);
       setIsConnecting(false);
     }
   };
@@ -3541,10 +3610,17 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-contain"
                   />
-                ) : (
+                ) : isConnecting ? (
                   <div className="flex flex-col items-center justify-center text-center gap-3 text-slate-500">
                     <Loader2 className="w-8 h-8 text-emerald-600 animate-spin" />
                     <span className="text-xs font-medium">Generando código QR...</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center justify-center text-center gap-3 text-slate-400 px-3">
+                    <QrCode className="w-10 h-10 text-slate-300 dark:text-slate-600" />
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Tocá &quot;Generar QR&quot; o &quot;Actualizar estado&quot; para mostrar el código.
+                    </span>
                   </div>
                 )}
               </div>
@@ -3563,14 +3639,14 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
               <div className="space-y-2.5 text-sm text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <p>1. Abre WhatsApp en tu teléfono principal.</p>
                 <p>2. Toca Menú o Configuración y selecciona Dispositivos vinculados.</p>
-                <p>3. Apunta la cámara hacia este código QR. La pantalla se actualizará automáticamente al conectarse.</p>
+                <p>3. Apunta la cámara hacia este código QR y luego toca &quot;Actualizar estado&quot;.</p>
               </div>
 
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={handleConnect}
-                  disabled={isConnecting}
+                  onClick={() => handleConnect()}
+                  disabled={isConnecting || !workspaceId}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
                 >
                   {isConnecting ? (
@@ -3578,13 +3654,18 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
                   ) : (
                     <QrCode className="w-4 h-4" />
                   )}
-                  <span>Regenerar QR</span>
+                  <span>{isConnecting ? 'Generando QR...' : qrCode ? 'Regenerar QR' : 'Generar QR'}</span>
                 </button>
 
-                <span className="inline-flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 dark:text-emerald-400" />
-                  <span>Verificando conexión cada 3 segundos...</span>
-                </span>
+                <button
+                  type="button"
+                  onClick={() => fetchStatus(false)}
+                  disabled={isRefreshing || isConnecting || !workspaceId}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span>Actualizar estado</span>
+                </button>
               </div>
             </div>
           </div>

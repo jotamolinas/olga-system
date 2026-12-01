@@ -44,6 +44,7 @@ import { PersonasTab } from './PersonasTab';
 import { WhatsAppSendModal } from './WhatsAppSendModal';
 import { generatePagarePdfBase64 } from '../services/pdfExport';
 import { ParteSecretariaModal, ParteSecretariaMode } from './ParteSecretariaModal';
+import { StandardProfileDashboard, StandardProfileType } from './StandardProfileDashboard';
 import {
   DEFAULT_SECRETARIA_SCHEDULE,
   fetchConnectedWorkspaceWhatsApp,
@@ -447,7 +448,21 @@ export const TableroTab: React.FC<TableroTabProps> = ({
   const activeWorkspaceId = workspaceId || hookWorkspaceId;
   const tipoPerfilNorm = String(userData?.tipoPerfil || (userData as any)?.tipodeperfil || '').trim().toLowerCase();
   const esAbogado = tipoPerfilNorm === 'abogado';
-  const esMinisterioPublico = tipoPerfilNorm === 'ministerio_publico';
+  const esContador = tipoPerfilNorm === 'contador';
+  const esInmobiliario = tipoPerfilNorm === 'inmobiliario';
+  const esPlayero = tipoPerfilNorm === 'playero';
+  const esSectorPublicoUoc = tipoPerfilNorm === 'sector_publico_beta';
+  const esMinisterioPublico = tipoPerfilNorm === 'ministerio_publico' || esSectorPublicoUoc;
+  const esEscribano = !esAbogado && !esContador && !esInmobiliario && !esPlayero && !esMinisterioPublico;
+  const standardProfileType: StandardProfileType = esAbogado
+    ? 'abogado'
+    : esContador
+      ? 'contador'
+      : esInmobiliario
+        ? 'inmobiliario'
+        : esPlayero
+          ? 'playero'
+          : 'ministerio_publico';
 
   const isWhatsAppEnabled =
     typeof canUseWhatsApp === 'boolean'
@@ -456,7 +471,6 @@ export const TableroTab: React.FC<TableroTabProps> = ({
 
   const [escritos, setEscritos] = useState<any[]>([]);
   const [activeOverlay, setActiveOverlay] = useState<'pagares' | 'personas' | 'escritos' | 'valor' | 'vencimientos' | 'vencidos' | null>(null);
-  const [showAllLegalDeadlines, setShowAllLegalDeadlines] = useState(false);
   const [draftingPlazoKey, setDraftingPlazoKey] = useState<string | null>(null);
   const [legalDraftError, setLegalDraftError] = useState<string | null>(null);
   const [legalKpiModalCategory, setLegalKpiModalCategory] = useState<'activas' | 'criticos' | 'proximos' | 'cumplidas' | null>(null);
@@ -1332,16 +1346,72 @@ export const TableroTab: React.FC<TableroTabProps> = ({
     }
   };
 
-  const visibleLegalDeadlines = showAllLegalDeadlines
-    ? upcomingLegalDeadlines
-    : upcomingLegalDeadlines.slice(0, 6);
-
-  const legalSurfaceCls = esPlanFull
-    ? 'bg-[#F4F4F0]/85 dark:bg-[#12141C]/85 backdrop-blur-xl border-amber-200/40 dark:border-amber-500/30 shadow-xs'
-    : 'bg-white dark:bg-[#121824]/90 border-slate-100 dark:border-slate-800/80 shadow-xs';
+  const resolvedDashboardRawName = String(
+    (esAbogado || esMinisterioPublico ? (userData?.razonSocial || userData?.nombre) : config?.escribania?.nombre) ||
+    workspaceName ||
+    userData?.razonSocial ||
+    userData?.nombreInstitucion ||
+    userData?.nombreComercial ||
+    ''
+  ).trim();
 
   return (
     <div className="w-full box-border flex flex-col gap-6 md:gap-8 animate-fade-in pb-12">
+      {!esEscribano ? (
+        <StandardProfileDashboard
+          profileType={standardProfileType}
+          isSectorPublicoUoc={esSectorPublicoUoc}
+          rawName={resolvedDashboardRawName}
+          esPlanFull={esPlanFull}
+          isWhatsAppEnabled={isWhatsAppEnabled}
+          activeUid={activeUid}
+          activeWorkspaceId={activeWorkspaceId || ''}
+          pagares={pagares}
+          personas={effectivePersonas}
+          escritos={escritos}
+          pagareAlertItems={pagareAlertItems}
+          pagaresVencidosCount={pagaresVencidos.length}
+          pagaresProximosCount={pagaresProximosAVencer.length}
+          chartData={chartData}
+          fiscalChartData={fiscalChartData}
+          waActivities={waActivities}
+          waPendingThreadsCount={waPendingThreadsCount}
+          isLoadingWaMonitor={isLoadingWaMonitor}
+          waMonitorError={waMonitorError}
+          onNavigateTab={onNavigateTab}
+          onOpenDocument={onOpenDocument}
+          onOpenOverlay={(overlay) => setActiveOverlay(overlay)}
+          onEditPagare={(id) => {
+            setEditingPagareId(id);
+            setIsPagareEditorOpen(true);
+          }}
+          onSendPagareWhatsApp={(pag) => setPagareForWhatsApp(pag)}
+          ownExpedientes={ownExpedientes}
+          activeLegalExpedientes={activeLegalExpedientes}
+          upcomingLegalDeadlines={upcomingLegalDeadlines}
+          criticalLegalDeadlines={criticalLegalDeadlines}
+          warningLegalDeadlines={warningLegalDeadlines}
+          completedLegalDeadlines={completedLegalDeadlines}
+          draftingPlazoKey={draftingPlazoKey}
+          legalDraftError={legalDraftError}
+          onDismissLegalDraftError={() => setLegalDraftError(null)}
+          onOpenExpediente={handleOpenExpedienteFromDashboard}
+          onRedactarPlazo={(exp, plazo) => void handleRedactarPlazoDesdeTablero(exp, plazo)}
+          onOpenParteModal={(target) => setParteModalTarget(target)}
+          onOpenLegalKpiModal={(cat) => setLegalKpiModalCategory(cat)}
+          secretariaSchedule={secretariaSchedule}
+          scheduleDraft={scheduleDraft}
+          setScheduleDraft={setScheduleDraft}
+          showLegalScheduleEditor={showLegalScheduleEditor}
+          setShowLegalScheduleEditor={setShowLegalScheduleEditor}
+          isSavingLegalSchedule={isSavingLegalSchedule}
+          legalScheduleFeedback={legalScheduleFeedback}
+          legalWaPhone={legalWaResolution.effectivePhone}
+          onToggleSecretariaActivo={() => void handleToggleLegalSecretariaActivo()}
+          onSaveLegalSchedule={() => void handleSaveLegalSchedule()}
+        />
+      ) : (
+        <>
       <div className="bg-white dark:bg-[#121824]/90 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <div className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg p-2 shrink-0">
@@ -1384,699 +1454,8 @@ export const TableroTab: React.FC<TableroTabProps> = ({
             </p>
           </div>
         </div>
-
-        {esAbogado && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => onNavigateTab?.('escritos')}
-              className="h-9 px-3.5 text-xs font-medium rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-slate-600" />
-              <span>Redactar Escrito</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigateTab?.('expedientes')}
-              className="h-9 px-3.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Briefcase className="w-3.5 h-3.5" />
-              <span>Ir a Expedientes</span>
-            </button>
-          </div>
-        )}
-
-        {esMinisterioPublico && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => onNavigateTab?.('personas')}
-              className="h-9 px-3.5 text-xs font-medium rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Users className="w-3.5 h-3.5 text-slate-600" />
-              <span>Intervinientes</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigateTab?.('escritos')}
-              className="h-9 px-3.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>Gestión de Escritos</span>
-            </button>
-          </div>
-        )}
       </div>
 
-      {esAbogado ? (
-        <>
-          {/* 1. MÉTRICAS DE EXPEDIENTES Y PLAZOS PROCESALES (PARTE SUPERIOR DEL DASHBOARD DEL ABOGADO) */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 md:gap-5">
-            <button
-              type="button"
-              onClick={() => setLegalKpiModalCategory('activas')}
-              className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-blue-400/70 dark:hover:border-blue-500/60 focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${legalSurfaceCls}`}
-            >
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Causas Activas
-                </span>
-                <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-                  <Scale className="w-4 h-4" />
-                </div>
-              </div>
-              <p className="text-2xl md:text-3xl font-black text-slate-900 dark:text-white">
-                {activeLegalExpedientes.length}
-              </p>
-              <div className="flex items-center justify-between gap-2 mt-1">
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {ownExpedientes.length} totales registradas
-                </p>
-                <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 shrink-0">Ver →</span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setLegalKpiModalCategory('criticos')}
-              className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-red-400/70 dark:hover:border-red-500/60 focus:outline-none focus:ring-2 focus:ring-red-500/40 ${legalSurfaceCls}`}
-            >
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Críticos ≤ 3 Días
-                </span>
-                <div className="w-8 h-8 rounded-xl bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center">
-                  <AlertTriangle className="w-4 h-4" />
-                </div>
-              </div>
-              <p className={`text-2xl md:text-3xl font-black ${criticalLegalDeadlines.length > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white'}`}>
-                {criticalLegalDeadlines.length}
-              </p>
-              <div className="flex items-center justify-between gap-2 mt-1">
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Vencidos o urgentes
-                </p>
-                <span className="text-[10px] font-bold text-red-600 dark:text-red-400 shrink-0">Ver →</span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setLegalKpiModalCategory('proximos')}
-              className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-amber-400/70 dark:hover:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/40 ${legalSurfaceCls}`}
-            >
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Próximos 4–7 Días
-                </span>
-                <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                  <CalendarClock className="w-4 h-4" />
-                </div>
-              </div>
-              <p className={`text-2xl md:text-3xl font-black ${warningLegalDeadlines.length > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-white'}`}>
-                {warningLegalDeadlines.length}
-              </p>
-              <div className="flex items-center justify-between gap-2 mt-1">
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Seguimiento cercano
-                </p>
-                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 shrink-0">Ver →</span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setLegalKpiModalCategory('cumplidas')}
-              className={`text-left w-full rounded-2xl p-4 md:p-5 border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-emerald-400/70 dark:hover:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${legalSurfaceCls}`}
-            >
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Actuaciones Cumplidas
-                </span>
-                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                  <Gavel className="w-4 h-4" />
-                </div>
-              </div>
-              <p className="text-2xl md:text-3xl font-black text-slate-900 dark:text-white">
-                {completedLegalDeadlines.length}
-              </p>
-              <div className="flex items-center justify-between gap-2 mt-1">
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Plazos e impulsos cerrados
-                </p>
-                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">Ver →</span>
-              </div>
-            </button>
-          </div>
-
-          {/* 2. LISTADO RÁPIDO DE PLAZOS PRÓXIMOS A VENCER (ACCESO DIRECTO AL EXPEDIENTE O REDACCIÓN CON IA) */}
-          <section className={`rounded-3xl border p-4 md:p-5 transition-all ${legalSurfaceCls}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-100 dark:border-slate-800/80">
-              <div className="flex items-center gap-2.5">
-                <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                  criticalLegalDeadlines.length > 0
-                    ? 'bg-red-100 dark:bg-red-950/70 text-red-600 dark:text-red-400'
-                    : 'bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400'
-                }`}>
-                  <Clock className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm md:text-base font-extrabold font-serif text-slate-900 dark:text-slate-100">
-                    Plazos Próximos a Vencer ({upcomingLegalDeadlines.length})
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Accede directo al expediente o redacta el escrito de impulso con IA en un clic.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setParteModalTarget({
-                      expediente: upcomingLegalDeadlines[0]?.expediente || activeLegalExpedientes[0] || null,
-                      plazo: upcomingLegalDeadlines[0]?.plazo || null,
-                      isScheduledTrigger: false,
-                      mode: 'urgente',
-                    })
-                  }
-                  className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-[11px] font-black tracking-wide inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
-                  title="Ver alerta Foco Urgente del Día (qué hacer, qué proveer y qué presentar)"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  <span>🚨 Urgente del Día</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setParteModalTarget({
-                      expediente: upcomingLegalDeadlines[0]?.expediente || activeLegalExpedientes[0] || null,
-                      plazo: upcomingLegalDeadlines[0]?.plazo || null,
-                      isScheduledTrigger: false,
-                      mode: 'general',
-                    })
-                  }
-                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black tracking-wide inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
-                  title="Generar Parte General Compacto de todas tus causas con plazos pendientes"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>Parte Secretaría O.L.G.A.</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScheduleDraft(secretariaSchedule);
-                    setShowLegalScheduleEditor((prev) => !prev);
-                  }}
-                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    showLegalScheduleEditor
-                      ? 'bg-emerald-100 dark:bg-emerald-950/60 border-emerald-400 text-emerald-800 dark:text-emerald-200'
-                      : 'bg-white dark:bg-[#0F141E] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-400'
-                  }`}
-                  title="Configurar frecuencia, hora y días de envío del parte por WhatsApp"
-                >
-                  <Bell className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>{showLegalScheduleEditor ? 'Ocultar horario' : 'Programar'}</span>
-                </button>
-                {upcomingLegalDeadlines.length > 6 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllLegalDeadlines((prev) => !prev)}
-                    className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                  >
-                    {showAllLegalDeadlines ? 'Ver menos' : `Ver los ${upcomingLegalDeadlines.length}`}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab?.('expedientes')}
-                  className="text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Todos los Expedientes</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/80 dark:border-emerald-800/50 bg-emerald-50/60 dark:bg-emerald-950/20 px-3 py-2 text-[11px]">
-              <div className="flex flex-wrap items-center gap-2 text-emerald-900 dark:text-emerald-200 font-semibold">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={secretariaSchedule.recordatorioActivo}
-                  onClick={() => void handleToggleLegalSecretariaActivo()}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border transition-colors cursor-pointer ${
-                    secretariaSchedule.recordatorioActivo
-                      ? 'bg-emerald-600 text-white border-emerald-500'
-                      : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      secretariaSchedule.recordatorioActivo ? 'bg-white' : 'bg-slate-400'
-                    }`}
-                  />
-                  <span>{secretariaSchedule.recordatorioActivo ? 'ON • Activa' : 'OFF • Inactiva'}</span>
-                </button>
-                <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>Secretaría O.L.G.A.: {formatSecretariaScheduleSummary(secretariaSchedule)}</span>
-                {legalWaResolution.effectivePhone && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/80 dark:bg-slate-900/70 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                    {formatAbogadoWhatsAppDisplay(legalWaResolution.effectivePhone)}
-                  </span>
-                )}
-              </div>
-              {legalScheduleFeedback && (
-                <span className="font-bold text-emerald-700 dark:text-emerald-300">
-                  {legalScheduleFeedback}
-                </span>
-              )}
-            </div>
-
-            {showLegalScheduleEditor && (
-              <div className="mb-3 rounded-2xl border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-[#0F141E] p-3.5 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
-                      Cada cuántos días
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={365}
-                      value={scheduleDraft.frecuenciaDias}
-                      onChange={(e) =>
-                        setScheduleDraft((prev) => ({
-                          ...prev,
-                          frecuenciaDias: sanitizeFrecuenciaDias(e.target.value),
-                        }))
-                      }
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] px-3 py-2 text-xs font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
-                      Hora de envío (HH:mm)
-                    </label>
-                    <input
-                      type="time"
-                      value={scheduleDraft.horaEnvio}
-                      onChange={(e) =>
-                        setScheduleDraft((prev) => ({
-                          ...prev,
-                          horaEnvio: sanitizeHoraEnvio(e.target.value),
-                        }))
-                      }
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] px-3 py-2 text-xs font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                  <div className="flex flex-col justify-end gap-1.5">
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={scheduleDraft.incluirSabado}
-                        onChange={(e) =>
-                          setScheduleDraft((prev) => ({
-                            ...prev,
-                            incluirSabado: e.target.checked,
-                          }))
-                        }
-                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                      />
-                      <span>Incluir sábados</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={scheduleDraft.incluirDomingo}
-                        onChange={(e) =>
-                          setScheduleDraft((prev) => ({
-                            ...prev,
-                            incluirDomingo: e.target.checked,
-                          }))
-                        }
-                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                      />
-                      <span>Incluir domingos</span>
-                    </label>
-                  </div>
-                  <div className="flex flex-col justify-end gap-2">
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={scheduleDraft.recordatorioActivo}
-                        onChange={(e) =>
-                          setScheduleDraft((prev) => ({
-                            ...prev,
-                            recordatorioActivo: e.target.checked,
-                          }))
-                        }
-                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                      />
-                      <span>Recordatorio activo</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveLegalSchedule()}
-                      disabled={isSavingLegalSchedule}
-                      className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                    >
-                      {isSavingLegalSchedule ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                      <span>Guardar horario</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {legalDraftError && (
-              <div className="mb-3 rounded-xl border border-red-200 dark:border-red-800/60 bg-red-50 dark:bg-red-950/40 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-red-700 dark:text-red-300 font-semibold">
-                <div className="flex items-center gap-2 min-w-0">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{legalDraftError}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setLegalDraftError(null)}
-                  className="p-1 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {upcomingLegalDeadlines.length === 0 ? (
-              <div className="rounded-2xl border border-slate-100 dark:border-slate-800/80 bg-slate-50/70 dark:bg-[#0B0F17]/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                      Sin plazos procesales pendientes próximos a vencer
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {ownExpedientes.length === 0
-                        ? 'Carga tu primer expediente o analiza una demanda/cédula PDF con IA.'
-                        : 'Todas tus actuaciones vigentes están controladas.'}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab?.('expedientes')}
-                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-                >
-                  <span>Abrir Expedientes</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {visibleLegalDeadlines.map(({ expediente, plazo, diasRestantes }) => {
-                  const isCritical = diasRestantes !== null && diasRestantes <= 3;
-                  const isWarning = diasRestantes !== null && diasRestantes > 3 && diasRestantes <= 7;
-                  const rowKey = `${expediente.id}::${plazo.id}`;
-                  const isDraftingThis = draftingPlazoKey === rowKey;
-
-                  return (
-                    <div
-                      key={rowKey}
-                      className={`rounded-2xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                        isCritical
-                          ? 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-800/60'
-                          : isWarning
-                            ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50'
-                            : 'bg-slate-50/80 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase border ${
-                              isCritical
-                                ? 'bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300 border-red-300 dark:border-red-700'
-                                : isWarning
-                                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                            }`}
-                          >
-                            {getLegalDaysLabel(diasRestantes)}
-                          </span>
-                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                            {formatLegalDateShort(plazo.fechaVencimiento)}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                            {plazo.tipo === 'impulso' ? 'Impulso' : 'Plazo Legal'}
-                          </span>
-                        </div>
-                        <p className="text-xs font-bold text-slate-900 dark:text-white mt-1 truncate">
-                          {plazo.titulo}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenExpedienteFromDashboard(expediente.id)}
-                          className="text-[11px] text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 text-left truncate max-w-full cursor-pointer"
-                        >
-                          {expediente.caratula}{' '}
-                          {expediente.nroExpediente ? `• Expte. ${expediente.nroExpediente}/${expediente.anio}` : ''}
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                        <button
-                          type="button"
-                          onClick={() => setParteModalTarget({ expediente, plazo })}
-                          className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                          title="Generar parte Secretaría O.L.G.A. y autoenviar a tu WhatsApp"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Parte WA</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenExpedienteFromDashboard(expediente.id)}
-                          className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          Ver Expediente
-                        </button>
-                        <button
-                          type="button"
-                          disabled={Boolean(draftingPlazoKey)}
-                          onClick={() => void handleRedactarPlazoDesdeTablero(expediente, plazo)}
-                          className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        >
-                          {isDraftingThis ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                          )}
-                          <span>Escrito IA</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* MONITOR WHATSAPP COMPACTO (SOLO SI ESTÁ HABILITADO PARA EL ESTUDIO) */}
-          {isWhatsAppEnabled && (
-            <section className={`rounded-2xl border p-4 transition-all ${legalSurfaceCls}`}>
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Bot className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                    {waPendingThreadsCount === 0
-                      ? 'WhatsApp del Estudio: sin chats pendientes'
-                      : `WhatsApp del Estudio: ${waPendingThreadsCount} ${
-                          waPendingThreadsCount === 1
-                            ? 'chat pendiente por revisar'
-                            : 'chats pendientes por revisar'
-                        }`}
-                  </span>
-                  {isLoadingWaMonitor && (
-                    <Loader2 className="w-3 h-3 text-emerald-600 animate-spin shrink-0" />
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab?.('whatsapp')}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <span>Abrir Bandeja</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
-              {waActivities.length > 0 && (
-                <div className="space-y-1.5 max-h-32 overflow-y-auto pt-2.5 mt-2.5 border-t border-slate-200/70 dark:border-slate-800/80">
-                  {waActivities.slice(0, 3).map((act) => (
-                    <div
-                      key={act.id}
-                      className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#121824] px-2.5 py-1.5 flex items-center justify-between gap-2"
-                    >
-                      <p className="text-[11px] text-slate-700 dark:text-slate-200 truncate">
-                        🤖 <span className="font-bold">O.L.G.A.</span> respondió a{' '}
-                        <span className="font-bold text-slate-900 dark:text-white">{act.pushName}</span> ({act.messagesCount}{' '}
-                        {act.messagesCount === 1 ? 'msj' : 'msjs'})
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => onNavigateTab?.('whatsapp')}
-                        className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 dark:bg-slate-800 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        Revisar
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* 3. ACCESOS SECUNDARIOS DEL ESTUDIO: CLIENTES/PARTES Y ESCRITOS GUARDADOS */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className={`group relative rounded-3xl p-5 flex items-center justify-between gap-4 overflow-hidden transition-all duration-300 hover:shadow-md border ${legalSurfaceCls}`}>
-              <div className="flex items-center gap-4">
-                <div className="w-12 h-12 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 rounded-2xl flex items-center justify-center shrink-0">
-                  <Users className="w-6 h-6" />
-                </div>
-                <div>
-                  <p className="text-[11px] font-black uppercase tracking-widest text-slate-400">
-                    Clientes / Partes
-                  </p>
-                  <p className="text-2xl font-black text-slate-800 dark:text-white">
-                    <CountUp end={personasActivas} />
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveOverlay('personas')}
-                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <span>Ver Detalles</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className={`group relative rounded-3xl p-5 flex items-center justify-between gap-4 overflow-hidden transition-all duration-300 hover:shadow-md border ${legalSurfaceCls}`}>
-              <div className="flex items-center gap-4">
-                <div className="w-12 h-12 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 rounded-2xl flex items-center justify-center shrink-0">
-                  <FileText className="w-6 h-6" />
-                </div>
-                <div>
-                  <p className="text-[11px] font-black uppercase tracking-widest text-slate-400">
-                    Escritos Guardados
-                  </p>
-                  <p className="text-2xl font-black text-slate-800 dark:text-white">
-                    <CountUp end={escritos.length} />
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveOverlay('escritos')}
-                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <span>Ver Detalles</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* 4. ÚLTIMOS ESCRITOS JURÍDICOS GUARDADOS */}
-          <div className="bg-white dark:bg-[#121824]/90 rounded-3xl border border-slate-100 dark:border-slate-800/80 shadow-sm overflow-hidden">
-            <div className="p-5 md:p-6 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
-              <h3 className="text-lg font-bold font-serif text-slate-800 dark:text-slate-100">
-                Gestión de Escritos (O.L.G.A.)
-              </h3>
-              <button
-                type="button"
-                onClick={() => onNavigateTab?.('escritos')}
-                className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>Ir a Escritos</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="p-5 md:p-6">
-              <div className="space-y-3">
-                {escritos.slice(0, 6).map((escrito, idx) => {
-                  const previewText = escrito.texto ? escrito.texto.substring(0, 90) + '...' : '';
-                  let dateStr = 'Fecha desconocida';
-                  if (escrito.createdAt) {
-                    dateStr = new Date(escrito.createdAt).toLocaleDateString('es-PY', {
-                      day: '2-digit',
-                      month: 'short',
-                      year: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    });
-                  } else if (escrito.fechaCreacion && typeof escrito.fechaCreacion.toMillis === 'function') {
-                    dateStr = new Date(escrito.fechaCreacion.toMillis()).toLocaleDateString('es-PY', {
-                      day: '2-digit',
-                      month: 'short',
-                      year: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    });
-                  }
-
-                  return (
-                    <div
-                      key={escrito.id || idx}
-                      onClick={() => {
-                        if (escrito.texto) {
-                          onOpenDocument?.(
-                            escrito.texto,
-                            escrito.id,
-                            escrito.tipo || 'Escrito Jurídico',
-                            escrito.categoria || 'Expedientes',
-                            'blanca',
-                            true
-                          );
-                        }
-                      }}
-                      className="p-3.5 rounded-2xl border bg-white dark:bg-slate-900/60 border-slate-100 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-700 shadow-xs transition-all flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3.5 min-w-0">
-                        <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400">
-                          <FileText className="w-5 h-5" />
-                        </div>
-                        <div className="min-w-0">
-                          <h4 className={`font-bold text-sm text-slate-800 dark:text-slate-100 ${esAbogado ? 'line-clamp-2 break-words leading-snug' : 'truncate'}`}>
-                            {escrito.tipo || 'Escrito Jurídico'}
-                          </h4>
-                          <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                            {previewText}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between md:flex-col md:items-end gap-1 shrink-0">
-                        <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
-                          <Clock className="w-3 h-3" /> {dateStr}
-                        </span>
-                        <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 px-2 py-0.5 rounded-md">
-                          {escrito.categoria || 'Expedientes'}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-                {escritos.length === 0 && (
-                  <div className="text-center py-6 text-slate-400 font-bold text-sm">
-                    Aún no hay escritos guardados en tu estudio.
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </>
-      ) : (
-        <>
       {/* CENTRO DE NOTIFICACIONES COMPACTO */}
       {(!esMinisterioPublico || isWhatsAppEnabled) && (
       <section
@@ -2317,137 +1696,6 @@ export const TableroTab: React.FC<TableroTabProps> = ({
       </section>
       )}
 
-      {esMinisterioPublico ? (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {/* TARJETA 1 MP: Intervinientes / Personas */}
-            <div className={`group relative rounded-[2rem] p-6 flex flex-col gap-4 overflow-hidden transition-all duration-300 hover:shadow-lg hover:-translate-y-1 ${esPlanFull ? 'bg-[#F4F4F0]/80 dark:bg-[#12141C]/80 backdrop-blur-xl border border-amber-200/40 dark:border-amber-500/30 shadow-[0_8px_32px_0_rgba(0,0,0,0.06)]' : 'bg-white border border-slate-100 shadow-sm'}`}>
-              <div className="w-12 h-12 bg-emerald-50 text-emerald-500 rounded-2xl flex items-center justify-center shadow-inner transition-transform duration-300 group-hover:scale-110 group-hover:bg-emerald-500 group-hover:text-white">
-                <Users className="w-6 h-6" />
-              </div>
-              <div>
-                <p className="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">
-                  Intervinientes / Personas
-                </p>
-                <p className="text-3xl font-black text-slate-800"><CountUp end={personasActivas} /></p>
-              </div>
-              <div className="absolute inset-0 bg-slate-900/5 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
-                <button onClick={() => setActiveOverlay('personas')} className="bg-white text-slate-900 border border-slate-200 shadow-xl px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 translate-y-4 group-hover:translate-y-0 transition-transform duration-300 hover:bg-slate-50 cursor-pointer">
-                  Ver Detalles <ChevronRight className="w-3 h-3" />
-                </button>
-              </div>
-            </div>
-
-            {/* TARJETA 2 MP: Escritos y Dictámenes */}
-            <div className={`group relative rounded-[2rem] p-6 flex flex-col gap-4 overflow-hidden transition-all duration-300 hover:shadow-lg hover:-translate-y-1 ${esPlanFull ? 'bg-[#F4F4F0]/80 dark:bg-[#12141C]/80 backdrop-blur-xl border border-amber-200/40 dark:border-amber-500/30 shadow-[0_8px_32px_0_rgba(0,0,0,0.06)]' : 'bg-white border border-slate-100 shadow-sm'}`}>
-              <div className="w-12 h-12 bg-blue-50 text-blue-500 rounded-2xl flex items-center justify-center shadow-inner transition-transform duration-300 group-hover:scale-110 group-hover:bg-blue-500 group-hover:text-white">
-                <FileText className="w-6 h-6" />
-              </div>
-              <div>
-                <p className="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">
-                  Escritos y Dictámenes
-                </p>
-                <p className="text-3xl font-black text-slate-800"><CountUp end={escritos.length} /></p>
-              </div>
-              <div className="absolute inset-0 bg-slate-900/5 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
-                <button onClick={() => setActiveOverlay('escritos')} className="bg-white text-slate-900 border border-slate-200 shadow-xl px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 translate-y-4 group-hover:translate-y-0 transition-transform duration-300 hover:bg-slate-50 cursor-pointer">
-                  Ver Detalles <ChevronRight className="w-3 h-3" />
-                </button>
-              </div>
-            </div>
-
-            {/* TARJETA 3 MP: Actuaciones Recientes (30 días) */}
-            <div className={`group relative rounded-[2rem] p-6 flex flex-col gap-4 overflow-hidden transition-all duration-300 hover:shadow-lg hover:-translate-y-1 ${esPlanFull ? 'bg-[#F4F4F0]/80 dark:bg-[#12141C]/80 backdrop-blur-xl border border-amber-200/40 dark:border-amber-500/30 shadow-[0_8px_32px_0_rgba(0,0,0,0.06)]' : 'bg-white border border-slate-100 shadow-sm'}`}>
-              <div className="w-12 h-12 bg-indigo-50 text-indigo-500 rounded-2xl flex items-center justify-center shadow-inner transition-transform duration-300 group-hover:scale-110 group-hover:bg-indigo-500 group-hover:text-white">
-                <Scale className="w-6 h-6" />
-              </div>
-              <div>
-                <p className="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">
-                  Actuaciones Fiscales (30 días)
-                </p>
-                <p className="text-3xl font-black text-slate-800">
-                  <CountUp end={escritosUltimos30Dias} />
-                </p>
-              </div>
-              <div className="absolute inset-0 bg-slate-900/5 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
-                <button onClick={() => onNavigateTab?.('escritos')} className="bg-white text-slate-900 border border-slate-200 shadow-xl px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 translate-y-4 group-hover:translate-y-0 transition-transform duration-300 hover:bg-slate-50 cursor-pointer">
-                  Ir a Escritos <ChevronRight className="w-3 h-3" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Resumen de Gestión Fiscal (30 días) */}
-          <div className={`rounded-[2.5rem] p-6 md:p-8 flex flex-col md:flex-row gap-8 ${esPlanFull ? 'bg-[#F4F4F0]/80 dark:bg-[#12141C]/80 backdrop-blur-xl border border-amber-200/40 dark:border-amber-500/30 shadow-[0_8px_32px_0_rgba(0,0,0,0.06)]' : 'bg-white border border-slate-100 shadow-sm'}`}>
-            <div className="flex flex-col flex-1 gap-2">
-              <div className="flex items-center gap-3 mb-2">
-                <div className="w-10 h-10 bg-indigo-50 text-indigo-600 rounded-xl flex items-center justify-center">
-                  <PieChartIcon className="w-5 h-5" />
-                </div>
-                <h3 className="text-xl font-extrabold text-slate-800 tracking-tight">Gestión Fiscal / Expedientes</h3>
-              </div>
-              <p className="text-slate-500 text-sm leading-relaxed max-w-md">
-                Distribución de escritos, dictámenes y actuaciones fiscales registradas en los últimos 30 días según su categoría.
-              </p>
-
-              {fiscalChartData.length > 0 ? (
-                <div className="mt-4 flex flex-col gap-3">
-                  {fiscalChartData.map(entry => (
-                    <div key={entry.name} className="flex items-center gap-3">
-                      <div className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: entry.color }} />
-                      <span className="text-sm font-bold text-slate-700 flex-1 truncate">{entry.name}</span>
-                      <span className="text-sm font-black text-slate-900">{entry.value}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="mt-4 flex flex-wrap items-center gap-3">
-                  <span className="text-xs font-semibold text-slate-400">
-                    Aún no hay actuaciones fiscales registradas en los últimos 30 días.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab?.('escritos')}
-                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <span>Redactar Escrito</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {fiscalChartData.length > 0 && (
-              <div className="flex-1 h-[300px] w-full box-border min-w-[300px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={fiscalChartData}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={60}
-                      outerRadius={100}
-                      paddingAngle={5}
-                      dataKey="value"
-                      stroke="none"
-                    >
-                      {fiscalChartData.map((entry, index) => (
-                        <Cell key={`fiscal-cell-${index}`} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)' }}
-                      itemStyle={{ color: '#0f172a', fontWeight: 'bold' }}
-                    />
-                    <Legend verticalAlign="bottom" height={36} iconType="circle" />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </div>
-        </>
-      ) : (
-        <>
   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         
         {/* TARJETA 1: Pagarés */}
@@ -2576,8 +1824,6 @@ export const TableroTab: React.FC<TableroTabProps> = ({
           </ResponsiveContainer>
         </div>
       </div>
-        </>
-      )}
 
       
       {/* Últimos Registros */}
@@ -2670,14 +1916,14 @@ export const TableroTab: React.FC<TableroTabProps> = ({
 
         return (
           <div
-            className="fixed inset-0 z-[70] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+            className="fixed inset-0 z-[70] bg-slate-950/50 dark:bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
             onClick={() => setLegalKpiModalCategory(null)}
           >
             <div
               className="w-full max-w-2xl max-h-[85vh] rounded-3xl bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-900/60">
+              <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-white dark:bg-[#121824]">
                 <div>
                   <h3 className="text-base md:text-lg font-black font-serif text-slate-900 dark:text-white">
                     {modalMeta.title}
@@ -2687,7 +1933,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setLegalKpiModalCategory(null)}
-                  className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -2720,7 +1966,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
                         <button
                           type="button"
                           onClick={() => handleOpenExpedienteFromDashboard(exp.id)}
-                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                          className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white dark:text-slate-950 text-white text-[11px] font-bold shrink-0 cursor-pointer transition-colors"
                         >
                           Abrir
                         </button>
@@ -2743,11 +1989,16 @@ export const TableroTab: React.FC<TableroTabProps> = ({
                     return (
                       <div
                         key={rowKey}
-                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-[10px] font-black uppercase">
-                            <span className={legalKpiModalCategory === 'criticos' ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}>
+                          <div className="flex items-center gap-2 text-[10px] font-bold uppercase">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                legalKpiModalCategory === 'criticos' ? 'bg-rose-600' : 'bg-amber-500'
+                              }`}
+                            />
+                            <span className={legalKpiModalCategory === 'criticos' ? 'text-rose-700 dark:text-rose-300' : 'text-amber-700 dark:text-amber-300'}>
                               {getLegalDaysLabel(diasRestantes)}
                             </span>
                             <span className="text-slate-400 font-mono">
@@ -2764,16 +2015,17 @@ export const TableroTab: React.FC<TableroTabProps> = ({
                               setLegalKpiModalCategory(null);
                               setParteModalTarget({ expediente, plazo });
                             }}
-                            className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                             title="Parte Secretaría O.L.G.A. por WhatsApp"
                           >
-                            <MessageCircle className="w-3 h-3" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
+                            <MessageCircle className="w-3 h-3 text-slate-500 dark:text-slate-400" />
                             <span>Parte WA</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => handleOpenExpedienteFromDashboard(expediente.id)}
-                            className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer transition-colors"
                           >
                             Ver Expediente
                           </button>
@@ -2781,12 +2033,12 @@ export const TableroTab: React.FC<TableroTabProps> = ({
                             type="button"
                             disabled={Boolean(draftingPlazoKey)}
                             onClick={() => void handleRedactarPlazoDesdeTablero(expediente, plazo)}
-                            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white dark:text-slate-950 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors"
                           >
                             {draftingPlazoKey === rowKey ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
                             ) : (
-                              <Sparkles className="w-3 h-3 text-amber-300" />
+                              <Sparkles className="w-3 h-3 text-slate-300 dark:text-slate-700" />
                             )}
                             <span>Escrito IA</span>
                           </button>
@@ -2805,10 +2057,13 @@ export const TableroTab: React.FC<TableroTabProps> = ({
                     completedLegalDeadlines.map(({ expediente, plazo }) => (
                       <div
                         key={`${expediente.id}::${plazo.id}`}
-                        className="rounded-2xl border border-emerald-200/70 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 flex items-center justify-between gap-3"
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{plazo.titulo}</p>
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
+                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{plazo.titulo}</p>
+                          </div>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                             {expediente.caratula} • Venc.: {formatLegalDateShort(plazo.fechaVencimiento)}
                           </p>
@@ -2816,7 +2071,7 @@ export const TableroTab: React.FC<TableroTabProps> = ({
                         <button
                           type="button"
                           onClick={() => handleOpenExpedienteFromDashboard(expediente.id)}
-                          className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold shrink-0 cursor-pointer"
+                          className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors"
                         >
                           Ver
                         </button>
@@ -2826,11 +2081,11 @@ export const TableroTab: React.FC<TableroTabProps> = ({
                 )}
               </div>
 
-              <div className="p-4 border-t border-slate-100 dark:border-slate-800 flex justify-end bg-slate-50/60 dark:bg-slate-900/40">
+              <div className="p-4 border-t border-slate-200 dark:border-slate-800 flex justify-end bg-slate-50/70 dark:bg-slate-900/40">
                 <button
                   type="button"
                   onClick={() => handleOpenExpedienteFromDashboard()}
-                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white dark:text-slate-950 text-white text-xs font-bold cursor-pointer transition-colors"
                 >
                   Ir al Módulo de Expedientes
                 </button>

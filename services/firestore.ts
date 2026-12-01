@@ -374,6 +374,12 @@ export const normalizeExpediente = (raw: any, docId: string): Expediente => {
   const ownedByWorkspace = rawOwnedByWorkspace || rawUserId;
   const userId = rawUserId || rawOwnedByWorkspace;
 
+  const validFueros = ['Civil', 'Penal', 'Laboral', 'Niñez', 'Contencioso'];
+  const rawFuero = String(src.fuero || '').trim();
+  const fuero = validFueros.includes(rawFuero)
+    ? (rawFuero as Expediente['fuero'])
+    : undefined;
+
   return {
     id,
     userId,
@@ -382,6 +388,7 @@ export const normalizeExpediente = (raw: any, docId: string): Expediente => {
     nroExpediente: String(src.nroExpediente || '').trim(),
     anio: String(src.anio || new Date().getFullYear()).trim(),
     juzgado: String(src.juzgado || '').trim(),
+    ...(fuero ? { fuero } : {}),
     tipoJuicio,
     rolParte,
     estado,

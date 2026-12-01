@@ -200,8 +200,11 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
 
   const activePlazo = useMemo(() => {
     if (!effectiveExpediente || !selectedPlazoId || selectedPlazoId === '__general__') return null;
-    return sortedPlazos.find((p) => p.id === selectedPlazoId) || null;
-  }, [effectiveExpediente, selectedPlazoId, sortedPlazos]);
+    return (
+      sortedPlazos.find((p) => p.id === selectedPlazoId) ||
+      (initialPlazo && initialPlazo.id === selectedPlazoId ? initialPlazo : null)
+    );
+  }, [effectiveExpediente, selectedPlazoId, sortedPlazos, initialPlazo]);
 
   const regeneratedParte = useMemo(() => {
     const sourceList =
@@ -447,7 +450,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[95] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-[95] bg-slate-950/50 dark:bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-fade-in"
       onClick={onClose}
     >
       <div
@@ -455,16 +458,21 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-5 py-4 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 flex items-center justify-center shrink-0">
+        <div className="px-6 py-4 bg-white dark:bg-[#121824] text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="relative w-10 h-10 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
               <MessageCircle className="w-5 h-5" />
+              <span
+                className={`absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-[#121824] ${
+                  scheduleDraft.recordatorioActivo ? 'bg-emerald-600' : 'bg-slate-400'
+                }`}
+              />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-black font-serif truncate">
+              <h3 className="text-sm sm:text-base font-black font-serif tracking-tight truncate">
                 Parte Secretaría O.L.G.A. — Autoenvío WhatsApp
               </h3>
-              <p className="text-[11px] text-slate-400 truncate">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                 {parteMode === 'urgente'
                   ? `Foco Urgente del Día · ${pendingGeneralSummary.urgentTodayTomorrow} vencido(s)/hoy/mañana`
                   : parteMode === 'general'
@@ -478,7 +486,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
+            className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 hover:bg-slate-50 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
             aria-label="Cerrar parte"
           >
             <X className="w-4 h-4" />
@@ -486,16 +494,17 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+        <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1">
           {isScheduledTrigger && (
-            <div className="rounded-2xl border border-amber-300 dark:border-amber-700/70 bg-amber-50/90 dark:bg-amber-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Bell className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                <Bell className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-xs font-black text-amber-950 dark:text-amber-200">
+                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
                     Recordatorio programado ({savedSchedule.horaEnvio} hs)
                   </p>
-                  <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Tu parte diario de Secretaría O.L.G.A. está listo para autoenviar por WhatsApp.
                   </p>
                 </div>
@@ -503,7 +512,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
               <button
                 type="button"
                 onClick={() => void handleSkipToday()}
-                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] font-bold hover:bg-amber-100/70 cursor-pointer shrink-0"
+                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
               >
                 Omitir por hoy
               </button>
@@ -511,17 +520,26 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
           )}
 
           {/* Llave ON/OFF + WhatsApp automático / alternativo opcional */}
-          <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/25 p-3.5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <Smartphone className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-4 h-4 text-slate-700 dark:text-slate-300" />
+                </div>
                 <div>
-                  <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-emerald-200">
-                    {scheduleDraft.recordatorioActivo
-                      ? 'Secretaría O.L.G.A. Activa'
-                      : 'Secretaría O.L.G.A. Inactiva'}
-                  </span>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        scheduleDraft.recordatorioActivo ? 'bg-emerald-600' : 'bg-slate-400'
+                      }`}
+                    />
+                    <span className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-slate-100">
+                      {scheduleDraft.recordatorioActivo
+                        ? 'Secretaría O.L.G.A. Activa'
+                        : 'Secretaría O.L.G.A. Inactiva'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {effectivePhoneForSend
                       ? savedCustomPhone
                         ? `Avisos configurados en otro número: ${formatAbogadoWhatsAppDisplay(effectivePhoneForSend)}`
@@ -537,23 +555,23 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                 aria-checked={scheduleDraft.recordatorioActivo}
                 disabled={isTogglingMaster}
                 onClick={() => void handleToggleMasterActive()}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-black transition-all cursor-pointer disabled:opacity-60 ${
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-bold transition-all cursor-pointer disabled:opacity-60 ${
                   scheduleDraft.recordatorioActivo
-                    ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
-                    : 'bg-slate-200 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    ? 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
                 }`}
               >
                 <span
-                  className={`w-2.5 h-2.5 rounded-full ${
-                    scheduleDraft.recordatorioActivo ? 'bg-white' : 'bg-slate-400'
+                  className={`w-2 h-2 rounded-full ${
+                    scheduleDraft.recordatorioActivo ? 'bg-emerald-600' : 'bg-slate-400'
                   }`}
                 />
                 <span>{scheduleDraft.recordatorioActivo ? 'ON · Activa' : 'OFF · Inactiva'}</span>
               </button>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-[10px] font-black uppercase tracking-wider text-emerald-900/80 dark:text-emerald-300">
+            <div className="space-y-1.5 pt-1 border-t border-slate-200/80 dark:border-slate-800">
+              <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Recibir avisos en otro número (opcional)
               </label>
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -569,13 +587,13 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                       ? `Dejá vacío para usar tu número vinculado (${formatAbogadoWhatsAppDisplay(waResolution.defaultPhone)})`
                       : 'Ej. 0981 123 456 o +595 981 123 456'
                   }
-                  className="flex-1 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300/80 dark:border-emerald-700/70 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-emerald-500 placeholder:font-normal"
+                  className="flex-1 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white outline-none focus:border-slate-400 placeholder:font-normal placeholder:text-slate-400"
                 />
                 <button
                   type="button"
                   disabled={isSavingPhone}
                   onClick={() => void handleSaveCustomPhone(false, false)}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white dark:text-slate-950 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
                 >
                   {isSavingPhone ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -589,7 +607,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                     type="button"
                     disabled={isSavingPhone}
                     onClick={() => void handleSaveCustomPhone(false, true)}
-                    className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-bold cursor-pointer shrink-0 hover:bg-emerald-100/60"
+                    className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer shrink-0 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
                   >
                     Usar vinculado
                   </button>
@@ -598,36 +616,37 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
             </div>
 
             {phoneFeedback && (
-              <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
-                {phoneFeedback}
+              <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
+                <span>{phoneFeedback}</span>
               </p>
             )}
           </div>
 
           {/* Programación editable del recordatorio automático */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 space-y-3">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-3">
             <button
               type="button"
               onClick={() => setShowSchedulePanel((prev) => !prev)}
               className="w-full flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer"
             >
-              <div className="flex items-center gap-2 min-w-0">
-                <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <Calendar className="w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0" />
                 <span className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-100">
                   Programación automática:
                 </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-950/70 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
                   {formatSecretariaScheduleSummary(scheduleDraft)}
                 </span>
               </div>
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 shrink-0">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white shrink-0">
                 <span>{showSchedulePanel ? 'Ocultar' : 'Editar horario y días'}</span>
                 {showSchedulePanel ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </span>
             </button>
 
             {showSchedulePanel && (
-              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3.5">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
@@ -646,7 +665,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                         }));
                         setScheduleFeedback(null);
                       }}
-                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-slate-400"
                     />
                     <p className="text-[10px] text-slate-500 mt-0.5">1 = diario, 2 = cada 2 días</p>
                   </div>
@@ -665,7 +684,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                         }));
                         setScheduleFeedback(null);
                       }}
-                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-slate-400"
                     />
                   </div>
 
@@ -678,7 +697,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                           setScheduleDraft((prev) => ({ ...prev, recordatorioActivo: e.target.checked }));
                           setScheduleFeedback(null);
                         }}
-                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="rounded border-slate-300 text-slate-900 focus:ring-slate-500"
                       />
                       <span>Recordatorio activo</span>
                     </label>
@@ -691,7 +710,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                             setScheduleDraft((prev) => ({ ...prev, incluirSabado: e.target.checked }));
                             setScheduleFeedback(null);
                           }}
-                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                          className="rounded border-slate-300 text-slate-900 focus:ring-slate-500"
                         />
                         <span>Sábados</span>
                       </label>
@@ -703,7 +722,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                             setScheduleDraft((prev) => ({ ...prev, incluirDomingo: e.target.checked }));
                             setScheduleFeedback(null);
                           }}
-                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                          className="rounded border-slate-300 text-slate-900 focus:ring-slate-500"
                         />
                         <span>Domingos</span>
                       </label>
@@ -713,13 +732,13 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                    Estado hoy: <strong className="text-slate-800 dark:text-slate-200">{scheduleEval.statusLabel}</strong>
+                    Estado hoy: <strong className="text-slate-900 dark:text-slate-200">{scheduleEval.statusLabel}</strong>
                   </span>
                   <button
                     type="button"
                     disabled={isSavingSchedule}
                     onClick={() => void handleSaveSchedule()}
-                    className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white dark:text-slate-950 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
                     {isSavingSchedule ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -731,8 +750,9 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                 </div>
 
                 {scheduleFeedback && (
-                  <p className="text-[11px] font-semibold text-blue-700 dark:text-blue-300">
-                    {scheduleFeedback}
+                  <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
+                    <span>{scheduleFeedback}</span>
                   </p>
                 )}
               </div>
@@ -740,52 +760,55 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
           </div>
 
           {/* Selector de modalidad: Urgente del Día vs Parte General vs Parte Detallado */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/80 p-1.5 grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/80 p-1 grid grid-cols-1 sm:grid-cols-3 gap-1">
             <button
               type="button"
               onClick={() => setParteMode('urgente')}
-              className={`px-3 py-2 rounded-xl text-xs font-black transition-all cursor-pointer text-center inline-flex items-center justify-center gap-1.5 ${
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer text-center inline-flex items-center justify-center gap-2 ${
                 parteMode === 'urgente'
-                  ? 'bg-red-600 text-white shadow-sm'
-                  : 'text-red-700 dark:text-red-300 hover:bg-white/70 dark:hover:bg-slate-800/70'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
               <span>Urgente del Día (Acción)</span>
             </button>
             <button
               type="button"
               onClick={() => setParteMode('general')}
-              className={`px-3 py-2 rounded-xl text-xs font-black transition-all cursor-pointer text-center ${
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer text-center inline-flex items-center justify-center gap-2 ${
                 parteMode === 'general'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800/70'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              Parte General Compacto
+              <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+              <span>Parte General Compacto</span>
             </button>
             <button
               type="button"
               disabled={!effectiveExpediente}
               onClick={() => setParteMode('detallado')}
-              className={`px-3 py-2 rounded-xl text-xs font-black transition-all cursor-pointer text-center disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer text-center inline-flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed ${
                 parteMode === 'detallado'
-                  ? 'bg-slate-900 dark:bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800/70'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              Parte Detallado (Causa)
+              <span className="w-2 h-2 rounded-full bg-slate-500 shrink-0" />
+              <span>Parte Detallado (Causa)</span>
             </button>
           </div>
 
           {/* Opciones de contexto del parte */}
           {parteMode === 'urgente' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-red-200/80 dark:border-red-800/60 bg-red-50/50 dark:bg-red-950/25 px-3.5 py-2.5 flex flex-col justify-center">
-                <span className="text-[10px] font-black uppercase tracking-wider text-red-700 dark:text-red-300">
-                  🚨 Foco Urgente del Día
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-4 py-3 flex flex-col justify-center">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
+                  <span>Foco Urgente del Día</span>
                 </span>
-                <p className="text-xs font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 mt-1 leading-relaxed">
                   {pendingGeneralSummary.urgentTodayTomorrow > 0
                     ? `${pendingGeneralSummary.urgentTodayTomorrow} actuación(es) vencida(s), hoy o mañana con plan QUÉ HACER / PROVEER / ENVIAR.`
                     : 'Sin vencimientos hoy/mañana: muestra la próxima actuación prioritaria más cercana.'}
@@ -793,14 +816,14 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1">
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1">
                   <Clock className="w-3 h-3" />
                   <span>Franja horaria del parte</span>
                 </label>
                 <select
                   value={horaFranja}
                   onChange={(e) => setHoraFranja(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-slate-400"
                 >
                   {FRANJA_OPTIONS.map((opt) => (
                     <option key={opt.value || 'auto'} value={opt.value}>
@@ -811,25 +834,26 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
               </div>
             </div>
           ) : parteMode === 'general' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/50 bg-emerald-50/40 dark:bg-emerald-950/20 px-3.5 py-2.5 flex flex-col justify-center">
-                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
-                  Consolidado automático por urgencia
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-4 py-3 flex flex-col justify-center">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+                  <span>Consolidado automático por urgencia</span>
                 </span>
-                <p className="text-xs font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 mt-1 leading-relaxed">
                   {pendingGeneralSummary.causesWithPending} causa(s) activa(s) con plazos pendientes · {pendingGeneralSummary.totalPending} actuación(es)
                 </p>
               </div>
 
               <div>
-                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1">
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1">
                   <Clock className="w-3 h-3" />
                   <span>Franja horaria del parte</span>
                 </label>
                 <select
                   value={horaFranja}
                   onChange={(e) => setHoraFranja(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-slate-400"
                 >
                   {FRANJA_OPTIONS.map((opt) => (
                     <option key={opt.value || 'auto'} value={opt.value}>
@@ -840,10 +864,10 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {activeCausesList.length > 1 && (
                 <div className="sm:col-span-2">
-                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                     Causa seleccionada para Parte Detallado
                   </label>
                   <select
@@ -855,7 +879,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                       const firstPend = nextExp?.plazos?.find((p) => !p.completado) || nextExp?.plazos?.[0];
                       setSelectedPlazoId(firstPend ? firstPend.id : '__general__');
                     }}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none"
+                    className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-slate-400"
                   >
                     {activeCausesList.map((expItem) => (
                       <option key={expItem.id} value={expItem.id}>
@@ -868,13 +892,13 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
               )}
 
               <div>
-                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                   Actuación / Plazo foco del parte
                 </label>
                 <select
                   value={selectedPlazoId}
                   onChange={(e) => setSelectedPlazoId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-slate-400"
                 >
                   <option value="__general__">Control general de la causa (próximo paso)</option>
                   {sortedPlazos.map((p) => (
@@ -887,14 +911,14 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1">
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1">
                   <Clock className="w-3 h-3" />
                   <span>Franja horaria del recordatorio</span>
                 </label>
                 <select
                   value={horaFranja}
                   onChange={(e) => setHoraFranja(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-slate-400"
                 >
                   {FRANJA_OPTIONS.map((opt) => (
                     <option key={opt.value || 'auto'} value={opt.value}>
@@ -907,7 +931,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
           )}
 
           {/* Enlaces directos detectados */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3 space-y-2">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 {parteMode === 'general' || parteMode === 'urgente'
@@ -917,9 +941,9 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
               <button
                 type="button"
                 onClick={() => void handleCopyText(causaUrl, 'link')}
-                className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer"
               >
-                {copiedLink ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                {copiedLink ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                 <span>
                   {copiedLink
                     ? 'Enlace copiado'
@@ -944,17 +968,17 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                       return (
                         <span
                           key={d.id}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/60 text-[10px] font-bold text-indigo-700 dark:text-indigo-300"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
                         >
-                          <FileText className="w-3 h-3" />
+                          <FileText className="w-3 h-3 text-slate-500 dark:text-slate-400" />
                           <span className="truncate max-w-[200px]">{d.tipo || 'Escrito vinculado'}</span>
-                          {docUrl && <ExternalLink className="w-2.5 h-2.5 shrink-0" />}
+                          {docUrl && <ExternalLink className="w-2.5 h-2.5 shrink-0 text-slate-400" />}
                         </span>
                       );
                     })}
                   {effectiveExpediente.ultimoAnalisisIA?.archivoNombre && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 text-[10px] font-bold text-amber-800 dark:text-amber-300">
-                      <FileText className="w-3 h-3" />
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-200">
+                      <FileText className="w-3 h-3 text-slate-500 dark:text-slate-400" />
                       <span className="truncate max-w-[220px]">
                         PDF analizado: {effectiveExpediente.ultimoAnalisisIA.archivoNombre}
                       </span>
@@ -973,7 +997,7 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
               <button
                 type="button"
                 onClick={() => setParteText(regeneratedParte)}
-                className="text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center gap-1 cursor-pointer"
+                className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
                 <span>Regenerar</span>
@@ -983,17 +1007,17 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
               rows={12}
               value={parteText}
               onChange={(e) => setParteText(e.target.value)}
-              className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] p-3.5 text-xs leading-relaxed text-slate-800 dark:text-slate-100 font-sans outline-none focus:border-emerald-500"
+              className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] p-4 text-xs leading-relaxed text-slate-800 dark:text-slate-100 font-sans outline-none focus:border-slate-400"
             />
           </div>
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition-colors"
           >
             Cerrar
           </button>
@@ -1002,9 +1026,9 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
             <button
               type="button"
               onClick={() => void handleCopyText(parteText, 'parte')}
-              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="px-4 py-2 rounded-xl bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              {copiedParte ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedParte ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copiedParte ? 'Parte copiado' : 'Copiar Parte'}</span>
             </button>
 
@@ -1027,18 +1051,19 @@ export const ParteSecretariaModal: React.FC<ParteSecretariaModalProps> = ({
                     onScheduleSaved?.(updated);
                   });
                 }}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider inline-flex items-center gap-1.5 shadow-sm transition-colors"
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white dark:text-slate-950 text-white text-xs font-bold tracking-wide inline-flex items-center gap-2 shadow-xs transition-colors"
               >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
                 <MessageCircle className="w-4 h-4" />
                 <span>Autoenviar a mi WhatsApp</span>
-                <ExternalLink className="w-3.5 h-3.5" />
+                <ExternalLink className="w-3.5 h-3.5 opacity-70" />
               </a>
             ) : (
               <button
                 type="button"
                 disabled
                 title="Ingresa tu número de WhatsApp arriba para habilitar el autoenvío"
-                className="px-4 py-2 rounded-xl bg-emerald-600/40 text-white/80 text-xs font-black uppercase tracking-wider inline-flex items-center gap-1.5 cursor-not-allowed"
+                className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 text-xs font-bold inline-flex items-center gap-1.5 cursor-not-allowed"
               >
                 <MessageCircle className="w-4 h-4" />
                 <span>Ingresa tu WhatsApp arriba</span>

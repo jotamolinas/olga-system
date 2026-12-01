@@ -280,6 +280,81 @@ export interface ExpedienteDocumentoMemoria {
   analizadoAt: string;
 }
 
+export type FueroExpediente =
+  | 'Civil'
+  | 'Penal'
+  | 'Laboral'
+  | 'Niñez'
+  | 'Contencioso';
+
+export type TipoActuacionExpediente =
+  | 'Demanda'
+  | 'Contestación'
+  | 'Providencia'
+  | 'Sentencia'
+  | 'Carpeta Fiscal'
+  | 'ESCRITO PROPIO'
+  | 'Otro';
+
+export interface RadiografiaPlazoSugerido {
+  aplicaPlazo: boolean;
+  dias?: number;
+  descripcion?: string;
+  titulo: string;
+  diasPlazo: number;
+  tipoComputo: 'habiles' | 'corridos';
+  fechaVencimiento: string; // YYYY-MM-DD
+  fundamentoLegal: string;
+}
+
+export interface RadiografiaActuacionIA {
+  tipoActuacion?: TipoActuacionExpediente;
+  fechaNotificacion?: string; // YYYY-MM-DD
+  notaResumen?: string;
+  resumenEjecutivo: string;
+  puntosFuertes?: string[];
+  puntosFortaleza: string[];
+  falenciasContraparte: string[];
+  plazoSugerido: RadiografiaPlazoSugerido | null;
+  generadaAt: string;
+}
+
+export interface ActuacionExpediente {
+  id: string;
+  expedienteId: string;
+  userId: string;
+  ownedByWorkspace?: string;
+  tipoActuacion: TipoActuacionExpediente;
+  fechaNotificacion: string; // YYYY-MM-DD
+  nota?: string;
+  notaResumen?: string;
+  archivoNombre: string;
+  archivoTipo?: string;
+  archivoSize?: number;
+  archivoUrl?: string;
+  storagePath?: string;
+  almacenamiento: 'firebase_storage' | 'firestore_ref' | 'referencia';
+  escritoId?: string;
+  escritoTexto?: string;
+  radiografiaIA?: RadiografiaActuacionIA | null;
+  estadoAnalisis?: 'analizando' | 'pendiente' | 'completado' | 'error';
+  errorAnalisis?: string;
+  radiografiaEstado?: 'pendiente' | 'completada' | 'error';
+  radiografiaError?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ChatExpedienteMessage {
+  id: string;
+  expedienteId: string;
+  userId: string;
+  ownedByWorkspace?: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+}
+
 export interface Expediente {
   id: string;
   userId: string;
@@ -288,6 +363,7 @@ export interface Expediente {
   nroExpediente: string;
   anio: string;
   juzgado: string;
+  fuero?: FueroExpediente;
   tipoJuicio: TipoJuicioExpediente;
   rolParte: RolParteExpediente;
   estado: EstadoExpediente;
@@ -304,4 +380,5 @@ export interface Expediente {
   anulado?: boolean;
   eliminado?: boolean;
 }
+
 

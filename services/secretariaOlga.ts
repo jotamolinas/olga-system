@@ -70,30 +70,70 @@ export const formatAbogadoWhatsAppDisplay = (raw?: string | null): string => {
   return `+${digits}`;
 };
 
+const WA_STATUS_CACHE_TTL_MS = 60_000;
+const waConnectedPhoneCache = new Map<string, { phone: string; expiresAt: number }>();
+const waConnectedPhoneInFlight = new Map<string, Promise<string>>();
+
+export const invalidateConnectedWorkspaceWhatsAppCache = (workspaceId?: string | null): void => {
+  const ws = String(workspaceId || '').trim();
+  if (!ws) {
+    waConnectedPhoneCache.clear();
+    return;
+  }
+  waConnectedPhoneCache.delete(ws);
+};
+
 export const fetchConnectedWorkspaceWhatsApp = async (
   workspaceId?: string | null
 ): Promise<string> => {
   const ws = String(workspaceId || '').trim();
   if (!ws || !/^[a-zA-Z0-9_-]{4,128}$/.test(ws)) return '';
+
+  const cached = waConnectedPhoneCache.get(ws);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.phone;
+  }
+
+  const inFlight = waConnectedPhoneInFlight.get(ws);
+  if (inFlight) {
+    return inFlight;
+  }
+
   const currentUser = auth?.currentUser;
   if (!currentUser) return '';
-  try {
-    const token = await currentUser.getIdToken();
-    const res = await fetch(`/api/whatsapp/status/${encodeURIComponent(ws)}`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    if (!res.ok) return '';
-    const data = await res.json();
-    if (data?.status === 'connected' && data?.phone) {
-      return normalizeAbogadoWhatsAppPhone(String(data.phone));
+
+  const fetchPromise = (async () => {
+    try {
+      const token = await currentUser.getIdToken();
+      const res = await fetch(`/api/whatsapp/status/${encodeURIComponent(ws)}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!res.ok) {
+        waConnectedPhoneCache.set(ws, { phone: '', expiresAt: Date.now() + 15_000 });
+        return '';
+      }
+      const data = await res.json();
+      const phone =
+        data?.status === 'connected' && data?.phone
+          ? normalizeAbogadoWhatsAppPhone(String(data.phone))
+          : '';
+      waConnectedPhoneCache.set(ws, {
+        phone,
+        expiresAt: Date.now() + WA_STATUS_CACHE_TTL_MS,
+      });
+      return phone;
+    } catch {
+      return '';
+    } finally {
+      waConnectedPhoneInFlight.delete(ws);
     }
-    return '';
-  } catch {
-    return '';
-  }
+  })();
+
+  waConnectedPhoneInFlight.set(ws, fetchPromise);
+  return fetchPromise;
 };
 
 export const resolveDefaultAbogadoPhone = (params: {
