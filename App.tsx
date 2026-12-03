@@ -50,7 +50,7 @@ import { Sidebar } from './components/Sidebar';
 import { WhatsAppTab } from './components/WhatsAppTab';
 import { ExpedientesTab } from './components/ExpedientesTab';
 import { CotizadorPlayero } from './components/CotizadorPlayero';
-import { ContratosPublicosBeta } from './components/ContratosPublicosBeta';
+import { ContratosPublicosBeta, UocContractAiDraftPayload } from './components/ContratosPublicosBeta';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { PWAInstallButton, PWAInstallGuideModal } from './components/PWAInstallBanner';
 
@@ -755,6 +755,7 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
   const [pagares, setPagares] = useState<Pagare[]>([]);
   const [expedientes, setExpedientes] = useState<Expediente[]>([]);
   const [selectedExpedienteIdForNav, setSelectedExpedienteIdForNav] = useState<string | null>(null);
+  const [uocAiDraftContext, setUocAiDraftContext] = useState<UocContractAiDraftPayload | null>(null);
 
   // Purgar claves globales antiguas de localStorage para evitar fugas entre cuentas en el mismo navegador
   useEffect(() => {
@@ -2744,6 +2745,8 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                 esPlanFull={esPlanFull}
                 isSoftBlocked={isSoftBlocked}
                 canUseWhatsApp={canUseWhatsApp}
+                uocContractAiContext={esSectorPublicoBeta ? uocAiDraftContext : null}
+                onConsumeUocContractAiContext={() => setUocAiDraftContext(null)}
               />
             )}
 
@@ -2798,7 +2801,10 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                 userData={userProfile || userData}
                 workspaceId={workspaceId}
                 personas={personas}
-                onNavigateEscritos={() => setActiveTab('escritos')}
+                onNavigateEscritos={(contractContext) => {
+                  setUocAiDraftContext(contractContext || null);
+                  setActiveTab('escritos');
+                }}
               />
             )}
 

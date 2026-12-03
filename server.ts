@@ -1272,46 +1272,44 @@ TAREA ESPECÍFICA:
       }
     }
 
-    let lastError: unknown = null;
-    for (const model of COMPATIBLE_MODELS) {
-      try {
-        const modelConfig: Record<string, unknown> = {
-          systemInstruction:
-            'Eres O.L.G.A., redactora legal y notarial de Paraguay. Genera redacciones sólidas, formales, listas para su revisión y uso notarial administrativo. No incluyas introducciones conversacionales innecesarias; entrega directamente el texto legal o la cláusula redactada.',
-          maxOutputTokens: 4096,
-        };
+    try {
+      const { response } = await generateContentWithModelFallback(
+        ai,
+        COMPATIBLE_MODELS,
+        (model) => {
+          const modelConfig: Record<string, unknown> = {
+            systemInstruction:
+              'Eres O.L.G.A., redactora legal y notarial de Paraguay. Genera redacciones sólidas, formales, listas para su revisión y uso notarial administrativo. No incluyas introducciones conversacionales innecesarias; entrega directamente el texto legal o la cláusula redactada.',
+            maxOutputTokens: 4096,
+          };
 
-        if (model === 'gemini-4-hydrogen') {
-          modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-        }
+          if (model === 'gemini-4-hydrogen') {
+            modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+          }
 
-        const response = await ai.models.generateContent({
-          model,
-          contents: [{ role: 'user', parts: userParts }],
-          config: modelConfig,
-        });
-
-        if (response && response.text) {
-          res.json({ text: response.text });
-          return;
-        }
-      } catch (err: unknown) {
-        lastError = err;
-        console.error(`[O.L.G.A. IA] Detalle técnico en modelo '${model}':`, err);
-      }
-    }
-
-    const lastMsg = (lastError as { message?: string })?.message || '';
-    if (lastMsg.includes('MIME') || lastMsg.includes('unsupported')) {
-      res.status(400).json({
-        error: 'Uno de los archivos adjuntos tiene un formato no admitido. Utilice PDF o imágenes JPG/PNG.',
-      });
-    } else {
-      const formatted = formatGeminiError(
-        lastError,
-        'No se pudo generar la redacción en este momento. Por favor, intenta nuevamente.'
+          return {
+            contents: [{ role: 'user', parts: userParts }],
+            config: modelConfig,
+          };
+        },
+        { logLabel: 'O.L.G.A. IA', enableOverloadRetry: true }
       );
-      res.status(formatted.status).json({ error: formatted.message });
+
+      res.json({ text: response.text });
+      return;
+    } catch (lastError: unknown) {
+      const lastMsg = (lastError as { message?: string })?.message || '';
+      if (lastMsg.includes('MIME') || lastMsg.includes('unsupported')) {
+        res.status(400).json({
+          error: 'Uno de los archivos adjuntos tiene un formato no admitido. Utilice PDF o imágenes JPG/PNG.',
+        });
+      } else {
+        const formatted = formatGeminiError(
+          lastError,
+          'No se pudo generar la redacción en este momento. Por favor, intenta nuevamente.'
+        );
+        res.status(formatted.status).json({ error: formatted.message });
+      }
     }
   });
 

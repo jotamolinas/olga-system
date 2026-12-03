@@ -43,14 +43,109 @@ const sanitizeUserErrorMessage = (rawMessage: unknown, status?: number): string 
 
 const parseJsonError = async (response: Response, fallbackMessage: string): Promise<string> => {
   try {
-    const body = await response.json();
-    if (body && typeof body.error === 'string' && body.error.trim()) {
-      return sanitizeUserErrorMessage(body.error, response.status);
+    const rawText = await response.text();
+    const trimmed = rawText.trim();
+    if (trimmed && !trimmed.startsWith('<') && !/<!doctype|<html/i.test(trimmed)) {
+      const body = JSON.parse(trimmed);
+      if (body && typeof body.error === 'string' && body.error.trim()) {
+        return sanitizeUserErrorMessage(body.error, response.status);
+      }
     }
   } catch {
     // Ignorar fallo al leer JSON de error
   }
   return sanitizeUserErrorMessage(fallbackMessage, response.status);
+};
+
+const OVERSIZED_OR_HTML_MSG =
+  'El archivo o la solicitud superó el límite de transferencia del servidor o recibió una respuesta HTML inesperada. Si adjuntaste un PDF o imagen pesada, comprimilo a menos de 2.5 MB e intentá nuevamente.';
+
+const fetchSafeJson = async <T = any>(
+  url: string,
+  init: RequestInit,
+  options?: {
+    fallbackErrorMsg?: string;
+    htmlErrorMsg?: string;
+    maxRetries?: number;
+  }
+): Promise<T> => {
+  const maxRetries = options?.maxRetries ?? 1;
+  const fallbackErrorMsg =
+    options?.fallbackErrorMsg ||
+    'No se pudo completar la solicitud con El Oráculo en este momento. Intentá nuevamente.';
+  const htmlErrorMsg = options?.htmlErrorMsg || OVERSIZED_OR_HTML_MSG;
+
+  const baseHeaders: Record<string, string> = {
+    ...((init.headers as Record<string, string>) || {}),
+    Accept: 'application/json',
+  };
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const response = await fetch(url, {
+      ...init,
+      headers: baseHeaders,
+      cache: 'no-store',
+    });
+
+    if (response.status === 413) {
+      throw new Error(
+        'El archivo adjunto supera el tamaño máximo permitido por el servidor (máx. 2.5 MB).'
+      );
+    }
+
+    const rawText = await response.text();
+    const trimmed = rawText.trim();
+    const looksLikeHtml = trimmed.startsWith('<') || /<!doctype|<html/i.test(trimmed);
+
+    if (looksLikeHtml) {
+      if (attempt < maxRetries) {
+        await new Promise((resolve) => setTimeout(resolve, 900 * (attempt + 1)));
+        continue;
+      }
+      throw new Error(htmlErrorMsg);
+    }
+
+    let parsed: any = null;
+    let isValidJson = false;
+    if (trimmed) {
+      try {
+        parsed = JSON.parse(trimmed);
+        isValidJson = true;
+      } catch {
+        isValidJson = false;
+      }
+    }
+
+    if (!response.ok) {
+      if (
+        attempt < maxRetries &&
+        (response.status === 503 ||
+          response.status === 429 ||
+          response.status === 502 ||
+          response.status === 504)
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
+        continue;
+      }
+      const rawErr =
+        isValidJson && parsed && typeof parsed.error === 'string' && parsed.error.trim()
+          ? parsed.error.trim()
+          : fallbackErrorMsg;
+      throw new Error(sanitizeUserErrorMessage(rawErr, response.status));
+    }
+
+    if (isValidJson && parsed !== null && parsed !== undefined) {
+      return parsed as T;
+    }
+
+    if (attempt < maxRetries) {
+      await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+      continue;
+    }
+    throw new Error(fallbackErrorMsg);
+  }
+
+  throw new Error(fallbackErrorMsg);
 };
 
 export const sendMessageToOlga = async (
@@ -203,18 +298,18 @@ export const generateExecutiveSummary = async (
 
 export const analyzePagareImage = async (fileBase64: string, mimeType: string) => {
   const headers = await getAuthHeaders();
-  const response = await fetch('/api/gemini/analyze-pagare', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ fileBase64, mimeType }),
-  });
-
-  if (!response.ok) {
-    const errMsg = await parseJsonError(response, 'No se pudo analizar el documento en este momento.');
-    throw new Error(errMsg);
-  }
-
-  const payload = await response.json();
+  const payload = await fetchSafeJson<{ data?: any }>(
+    '/api/gemini/analyze-pagare',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ fileBase64, mimeType }),
+    },
+    {
+      fallbackErrorMsg: 'No se pudo analizar el documento en este momento.',
+      maxRetries: 1,
+    }
+  );
   return payload?.data ?? null;
 };
 
@@ -295,25 +390,25 @@ export const redactarEscritoConIA = async (
   options?: { esAbogado?: boolean }
 ): Promise<string> => {
   const esAbogado = Boolean(options?.esAbogado);
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
   const headers = await getAuthHeaders();
-  const reqInit: RequestInit = {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ prompt, contextoActual, attachments, esAbogado }),
-  };
-  const response = esAbogado
-    ? await fetchWith503Retry('/api/gemini/redactar-escrito', reqInit, 1)
-    : await fetch('/api/gemini/redactar-escrito', reqInit);
+  const payload = await fetchSafeJson<{ text?: unknown }>(
+    '/api/gemini/redactar-escrito',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ prompt, contextoActual, attachments, esAbogado }),
+    },
+    {
+      fallbackErrorMsg:
+        'No se pudo generar la redacción en este momento. Por favor, intenta nuevamente.',
+      htmlErrorMsg: hasAttachments
+        ? OVERSIZED_OR_HTML_MSG
+        : 'El servidor devolvió una respuesta HTML inesperada en lugar de datos de IA. Intentá nuevamente en unos segundos.',
+      maxRetries: 1,
+    }
+  );
 
-  if (!response.ok) {
-    const errMsg = await parseJsonError(
-      response,
-      'No se pudo generar la redacción en este momento. Por favor, intenta nuevamente.'
-    );
-    throw new Error(errMsg);
-  }
-
-  const payload = await response.json();
   if (typeof payload?.text === 'string' && payload.text) {
     return esAbogado ? limpiarLatexJuridico(payload.text) : payload.text;
   }
@@ -331,25 +426,24 @@ export const draftNotificationWithAI = async (
   }
 
   const headers = await getAuthHeaders();
-  const response = await fetch('/api/gemini/draft-notification', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      draft: cleanDraft,
-      type: options?.type,
-      targetSegment: options?.targetSegment,
-    }),
-  });
+  const payload = await fetchSafeJson<{ title?: unknown; message?: unknown }>(
+    '/api/gemini/draft-notification',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        draft: cleanDraft,
+        type: options?.type,
+        targetSegment: options?.targetSegment,
+      }),
+    },
+    {
+      fallbackErrorMsg:
+        'No se pudo redactar el aviso con IA en este momento. Puedes escribirlo manualmente.',
+      maxRetries: 1,
+    }
+  );
 
-  if (!response.ok) {
-    const errMsg = await parseJsonError(
-      response,
-      'No se pudo redactar el aviso con IA en este momento. Puedes escribirlo manualmente.'
-    );
-    throw new Error(errMsg);
-  }
-
-  const payload = await response.json();
   if (
     payload &&
     typeof payload.title === 'string' &&
@@ -554,28 +648,25 @@ export const analyzeExpedientePdf = async (
   }
 
   const headers = await getAuthHeaders();
-  const reqInit: RequestInit = {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      fileBase64,
-      mimeType,
-      fileName: options?.fileName,
-      rolParteHint: options?.rolParteHint,
-      esAbogado: false,
-    }),
-  };
-  const response = await fetch('/api/gemini/analyze-expediente-pdf', reqInit);
-
-  if (!response.ok) {
-    const errMsg = await parseJsonError(
-      response,
-      'No se pudo analizar el documento en este momento. Intenta nuevamente.'
-    );
-    throw new Error(errMsg);
-  }
-
-  const payload = await response.json();
+  const payload = await fetchSafeJson<{ data?: unknown }>(
+    '/api/gemini/analyze-expediente-pdf',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        fileBase64,
+        mimeType,
+        fileName: options?.fileName,
+        rolParteHint: options?.rolParteHint,
+        esAbogado: false,
+      }),
+    },
+    {
+      fallbackErrorMsg: 'No se pudo analizar el documento en este momento. Intenta nuevamente.',
+      htmlErrorMsg: MAX_ANALISIS_DIRECTO_MSG,
+      maxRetries: 1,
+    }
+  );
   if (payload?.data && typeof payload.data === 'object') {
     return payload.data as ExpedientePdfAnalysisPayload;
   }
@@ -839,24 +930,20 @@ export const redactarEscritoJudicialConIA = async (params: {
 }): Promise<string> => {
   const esAbogado = Boolean(params?.esAbogado);
   const headers = await getAuthHeaders();
-  const reqInit: RequestInit = {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(params),
-  };
-  const response = esAbogado
-    ? await fetchWith503Retry('/api/gemini/redactar-escrito-judicial', reqInit, 1)
-    : await fetch('/api/gemini/redactar-escrito-judicial', reqInit);
+  const payload = await fetchSafeJson<{ text?: unknown }>(
+    '/api/gemini/redactar-escrito-judicial',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params),
+    },
+    {
+      fallbackErrorMsg:
+        'No se pudo redactar el escrito judicial en este momento. Intenta nuevamente.',
+      maxRetries: 1,
+    }
+  );
 
-  if (!response.ok) {
-    const errMsg = await parseJsonError(
-      response,
-      'No se pudo redactar el escrito judicial en este momento. Intenta nuevamente.'
-    );
-    throw new Error(errMsg);
-  }
-
-  const payload = await response.json();
   if (typeof payload?.text === 'string' && payload.text.trim()) {
     const cleanText = payload.text.trim();
     return esAbogado ? limpiarLatexJuridico(cleanText) : cleanText;
@@ -895,21 +982,20 @@ export const parsePresupuestoConIA = async (
   }
 
   const headers = await getAuthHeaders();
-  const response = await fetch('/api/gemini/parse-presupuesto', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ texto: cleanTexto, esAbogado }),
-  });
+  const payload = await fetchSafeJson<{ data?: unknown }>(
+    '/api/gemini/parse-presupuesto',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ texto: cleanTexto, esAbogado }),
+    },
+    {
+      fallbackErrorMsg:
+        'No se pudo interpretar el presupuesto con IA en este momento. Intenta nuevamente.',
+      maxRetries: 1,
+    }
+  );
 
-  if (!response.ok) {
-    const errMsg = await parseJsonError(
-      response,
-      'No se pudo interpretar el presupuesto con IA en este momento. Intenta nuevamente.'
-    );
-    throw new Error(errMsg);
-  }
-
-  const payload = await response.json();
   if (payload?.data && typeof payload.data === 'object') {
     return payload.data as ParsedPresupuestoIA;
   }
