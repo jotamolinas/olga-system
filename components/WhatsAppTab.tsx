@@ -43,10 +43,14 @@ import {
   generateDocumentPdfBase64,
   type EscribaniaPdfMetadata,
 } from '../services/pdfExport';
+import { useWorkspace } from '../hooks/useWorkspace';
 import type { Persona, TipoDocumento, TipoPersona } from '../types';
 
 export interface WhatsAppTabProps {
   workspaceId: string;
+  currentUser?: any;
+  userProfile?: any;
+  isOperador?: boolean;
   esPlanFull?: boolean;
   esAbogado?: boolean;
   escribania?: EscribaniaPdfMetadata;
@@ -424,12 +428,75 @@ const getAuthHeaders = async (includeJsonContentType = false): Promise<Record<st
 };
 
 export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
-  workspaceId,
+  workspaceId: workspaceIdProp,
+  currentUser,
+  userProfile,
+  isOperador: isOperadorProp,
   esPlanFull = false,
   esAbogado = false,
   escribania,
   onOpenEscritos,
 }) => {
+  const { workspaceId: hookWorkspaceId, isOperador: hookIsOperador } = useWorkspace(
+    currentUser || auth?.currentUser,
+    userProfile
+  );
+  const [authDocIdentity, setAuthDocIdentity] = useState<{
+    isOperador: boolean;
+    tenantId: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const uid = String(auth?.currentUser?.uid || currentUser?.uid || '').trim();
+    if (!uid) return;
+    if (typeof isOperadorProp === 'boolean' && (userProfile || !isOperadorProp)) {
+      return;
+    }
+    let active = true;
+    void (async () => {
+      try {
+        const snap = await getDoc(doc(db, 'users', uid));
+        if (!active || !snap.exists()) return;
+        const data = snap.data() as Record<string, unknown>;
+        const roleNorm = String(data.role ?? data.rol ?? '').trim().toLowerCase();
+        const tenantId = String(data.tenant_id ?? data.tenantId ?? '').trim();
+        setAuthDocIdentity({
+          isOperador: roleNorm === 'operador',
+          tenantId,
+        });
+      } catch {
+        // Ignorar fallo silencioso de lectura auxiliar
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.uid, isOperadorProp, userProfile]);
+
+  const rawPropRole =
+    currentUser?.role || currentUser?.rol || userProfile?.role || userProfile?.rol;
+  const resolvedTenantId = String(
+    currentUser?.tenant_id ||
+      currentUser?.tenantId ||
+      userProfile?.tenant_id ||
+      userProfile?.tenantId ||
+      authDocIdentity?.tenantId ||
+      ''
+  ).trim();
+  const resolvedIsOperador =
+    typeof isOperadorProp === 'boolean'
+      ? isOperadorProp
+      : hookIsOperador ||
+        String(rawPropRole || '').trim().toLowerCase() === 'operador' ||
+        Boolean(authDocIdentity?.isOperador);
+
+  // Garantizar que todas las llamadas y lecturas/escrituras de WhatsApp usen siempre el workspaceId del titular
+  const workspaceId = String(
+    resolvedIsOperador && resolvedTenantId
+      ? resolvedTenantId
+      : workspaceIdProp || hookWorkspaceId || ''
+  ).trim();
+
   const [status, setStatus] = useState<WhatsAppConnectionStatus>('disconnected');
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [linkedPhone, setLinkedPhone] = useState<string | null>(null);
@@ -1035,7 +1102,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
     }>,
     feedbackText: string
   ) => {
-    if (!workspaceId || isSavingWaConfig) return false;
+    if (resolvedIsOperador || !workspaceId || isSavingWaConfig) return false;
     setIsSavingWaConfig(true);
     try {
       const payload = {
@@ -1133,6 +1200,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
   const delayMinutesLabel = Math.max(1, Math.round((delaySeconds || 120) / 60));
 
   const handleToggleAutoReply = async () => {
+    if (resolvedIsOperador) return;
     const prev = autoReplyEnabled;
     const next = !prev;
     setAutoReplyEnabled(next);
@@ -1148,6 +1216,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
   };
 
   const handleSaveAdvancedConfig = async () => {
+    if (resolvedIsOperador) return;
     const ok = await saveWaAbsenceConfig({}, 'Configuración de O.L.G.A. guardada');
     if (ok) {
       setWaConfigSavedBadge(true);
@@ -1260,7 +1329,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
   };
 
   const handleConnect = async () => {
-    if (!workspaceId || isConnecting) return;
+    if (resolvedIsOperador || !workspaceId || isConnecting) return;
     clearQrRetryTimers();
     setIsConnecting(true);
     setErrorMsg(null);
@@ -1555,7 +1624,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
             documento_numero: existente.documento_numero || docFormateado,
             notas_notariales: mergedNotas,
             ownedByWorkspace: existente.ownedByWorkspace || workspaceId,
-            userId: existente.userId || uid,
+            userId: existente.userId || workspaceId,
           },
           existente.id
         );
@@ -1579,7 +1648,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
             representanteLegal: tipoPersona === 'física' ? 'No aplica' : 'Sin Asignar',
             responsable: null,
             ownedByWorkspace: workspaceId,
-            userId: uid,
+            userId: workspaceId,
             createdBy: uid,
             creator_id: uid,
             origen: 'WHATSAPP_IA',
@@ -1894,7 +1963,9 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
                   WhatsApp Institucional
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate tabular-nums">
-                  Conectado: {formattedConnectedPhone} · Workspace {workspaceId || '—'}
+                  {resolvedIsOperador
+                    ? `Conectado: ${formattedConnectedPhone} · Línea compartida del titular`
+                    : `Conectado: ${formattedConnectedPhone} · Workspace ${workspaceId || '—'}`}
                 </p>
               </div>
             </div>
@@ -1910,7 +1981,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
                 }`}
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>Prueba rápida / Conexión</span>
+                <span>{resolvedIsOperador ? 'Prueba rápida de envío' : 'Prueba rápida / Conexión'}</span>
                 {showConnectionPanel ? (
                   <ChevronUp className="w-3.5 h-3.5" />
                 ) : (
@@ -1977,7 +2048,9 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
                   )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Vincula el número de tu estudio para notificaciones, recepción en vivo y análisis · Workspace{' '}
+                  {resolvedIsOperador
+                    ? 'Sesión compartida del estudio administrada por el titular · Workspace '
+                    : 'Vincula el número de tu estudio para notificaciones, recepción en vivo y análisis · Workspace '}
                   <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                     {workspaceId || '—'}
                   </span>
@@ -2032,8 +2105,8 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
         </div>
       )}
 
-      {/* Barra compacta de Configuración Avanzada de Respuesta Automática */}
-      {!isInitialLoading && workspaceId && (
+      {/* Barra compacta de Configuración Avanzada de Respuesta Automática (solo titular/admin) */}
+      {!isInitialLoading && workspaceId && !resolvedIsOperador && (
         <div
           className={`rounded-2xl px-4 py-2.5 border transition-colors space-y-3 ${
             esPlanFull
@@ -2787,21 +2860,25 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
 
                 <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    Sincronización activa con O.L.G.A.
+                    {resolvedIsOperador
+                      ? 'Sesión administrada por el titular del estudio.'
+                      : 'Sincronización activa con O.L.G.A.'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={handleConnect}
-                    disabled={isConnecting || !workspaceId}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                  >
-                    {isConnecting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <QrCode className="w-3.5 h-3.5" />
-                    )}
-                    <span>Reconectar / QR</span>
-                  </button>
+                  {!resolvedIsOperador && (
+                    <button
+                      type="button"
+                      onClick={() => handleConnect()}
+                      disabled={isConnecting || !workspaceId}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                    >
+                      {isConnecting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <QrCode className="w-3.5 h-3.5" />
+                      )}
+                      <span>Reconectar / QR</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -2912,7 +2989,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
                       Bandeja de Entrada Inteligente (En Vivo)
                     </h3>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      <span>Actualización automática cada 5 s</span>
+                      <span>Actualización automática cada 30 s</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
                         {conversationThreads.length}{' '}
@@ -3598,6 +3675,34 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
             )}
           </section>
         </>
+      ) : resolvedIsOperador ? (
+        <div className="rounded-2xl p-8 md:p-10 border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121824]/90 shadow-sm">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="flex items-start gap-4 max-w-2xl">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0">
+                <Smartphone className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                  WhatsApp del estudio pendiente de vinculación
+                </h3>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  La línea institucional de WhatsApp es compartida por todo el espacio de trabajo y solo puede ser vinculada por el titular escaneando el código QR desde su cuenta. Una vez conectada, podrás atender la bandeja y enviar mensajes, pagarés o documentos directamente desde aquí.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => fetchStatus(false)}
+              disabled={isRefreshing || !workspaceId}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>Verificar conexión</span>
+            </button>
+          </div>
+        </div>
       ) : isWaitingScan ? (
         <div className="rounded-2xl p-6 md:p-8 border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121824]/90 shadow-sm">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
@@ -3689,7 +3794,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({
 
             <button
               type="button"
-              onClick={handleConnect}
+              onClick={() => handleConnect()}
               disabled={isConnecting || !workspaceId}
               className={`inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-xl text-sm font-semibold text-white shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer ${
                 esPlanFull

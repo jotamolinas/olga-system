@@ -10,7 +10,8 @@ import {
   FileText,
   Phone,
 } from 'lucide-react';
-import { auth } from '../services/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db } from '../services/auth';
 
 export interface WhatsAppSendModalProps {
   isOpen: boolean;
@@ -49,6 +50,46 @@ const getAuthHeaders = async (): Promise<Record<string, string>> => {
     // Continuar en desarrollo si no hay token
   }
   return headers;
+};
+
+const operatorWorkspaceCache = new Map<string, { isOperador: boolean; tenantId: string }>();
+
+const resolveOwnerWorkspaceId = async (providedWorkspaceId: string): Promise<string> => {
+  const trimmedProvided = String(providedWorkspaceId || '').trim();
+  const uid = String(auth?.currentUser?.uid || '').trim();
+  if (!uid) return trimmedProvided;
+
+  // Si ya recibimos un workspaceId distinto al uid del usuario autenticado,
+  // corresponde al espacio compartido del titular.
+  if (trimmedProvided && trimmedProvided !== uid) {
+    return trimmedProvided;
+  }
+
+  let cached = operatorWorkspaceCache.get(uid);
+  if (!cached) {
+    try {
+      const snap = await getDoc(doc(db, 'users', uid));
+      if (snap.exists()) {
+        const data = snap.data() as Record<string, unknown>;
+        const roleNorm = String(data.role ?? data.rol ?? '').trim().toLowerCase();
+        const tenantId = String(data.tenant_id ?? data.tenantId ?? '').trim();
+        cached = {
+          isOperador: roleNorm === 'operador',
+          tenantId,
+        };
+      } else {
+        cached = { isOperador: false, tenantId: '' };
+      }
+      operatorWorkspaceCache.set(uid, cached);
+    } catch {
+      return trimmedProvided || uid;
+    }
+  }
+
+  if (cached.isOperador && cached.tenantId) {
+    return cached.tenantId;
+  }
+  return trimmedProvided || uid;
 };
 
 export const WhatsAppSendModal: React.FC<WhatsAppSendModalProps> = ({
@@ -110,12 +151,6 @@ export const WhatsAppSendModal: React.FC<WhatsAppSendModalProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    const effectiveWorkspaceId = String(workspaceId || '').trim();
-    if (!effectiveWorkspaceId) {
-      setErrorMsg('No se pudo identificar el espacio de trabajo (workspaceId).');
-      return;
-    }
-
     const cleanPhone = normalizeParaguayPhone(phone.trim());
     if (!cleanPhone || cleanPhone.length < 7 || cleanPhone.length > 20) {
       setErrorMsg('Ingresa un número de destino válido con código de país (ej. 595981123456).');
@@ -131,6 +166,11 @@ export const WhatsAppSendModal: React.FC<WhatsAppSendModalProps> = ({
 
     setIsSending(true);
     try {
+      const effectiveWorkspaceId = await resolveOwnerWorkspaceId(workspaceId);
+      if (!effectiveWorkspaceId) {
+        throw new Error('No se pudo identificar el espacio de trabajo (workspaceId).');
+      }
+
       const headers = await getAuthHeaders();
       const endpoint = hasAttachment ? '/api/whatsapp/send-document' : '/api/whatsapp/send';
 

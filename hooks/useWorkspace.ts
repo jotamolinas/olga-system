@@ -9,7 +9,7 @@ export const useWorkspace = (currentUser: any, userProfile?: any) => {
   const role = currentUser?.role || currentUser?.rol || userProfile?.role || userProfile?.rol;
   const rawTenantId = currentUser?.tenant_id || currentUser?.tenantId || userProfile?.tenant_id || userProfile?.tenantId;
   const tenantId = rawTenantId ? String(rawTenantId).trim() : '';
-  const isOperador = role === 'operador';
+  const isOperador = String(role || '').trim().toLowerCase() === 'operador';
 
   const workspaceId = (isOperador && tenantId) ? tenantId : (currentUser?.uid || userProfile?.uid);
 
@@ -66,5 +66,5 @@ export const useWorkspace = (currentUser: any, userProfile?: any) => {
     return () => { isMounted = false; };
   }, [workspaceId, isOperador, tenantId, userDisplayName, userProfile, currentUser]);
 
-  return { workspaceId, workspaceName, workspaceData };
+  return { workspaceId, workspaceName, workspaceData, isOperador };
 };

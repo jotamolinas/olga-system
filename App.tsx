@@ -406,7 +406,7 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
   const [olgaDocsCount, setOlgaDocsCount] = useState<number>(0);
 
   // Hook unificado de Workspace y membrete del Titular
-  const { workspaceId, workspaceName, workspaceData } = useWorkspace(currentUser, userProfile || userData);
+  const { workspaceId, workspaceName, workspaceData, isOperador } = useWorkspace(currentUser, userProfile || userData);
 
   // FASE 2: Sincronización de Documentos Olga por Workspace
   useEffect(() => {
@@ -689,8 +689,10 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
   const esPlanPro = planActual.includes('pro');
   const esPlanEmpresa = planActual.includes('empresa');
   const getExplicitAddonFlag = (field: 'whatsappEnabled' | 'lienzoEnabled' | 'presupuestoEnabled'): boolean | undefined => {
+    if (isOperador && typeof workspaceData?.[field] === 'boolean') return workspaceData[field];
     if (typeof userProfile?.[field] === 'boolean') return userProfile[field];
     if (typeof userData?.[field] === 'boolean') return userData[field];
+    if (typeof workspaceData?.[field] === 'boolean') return workspaceData[field];
     return undefined;
   };
   const resolveAddonPermission = (
@@ -1739,7 +1741,6 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
     );
   }
 
-  const isOperador = userProfile?.rol === 'operador' || userProfile?.role === 'operador' || userData?.rol === 'operador' || userData?.role === 'operador' || (currentUser as any)?.role === 'operador';
   const currentWorkspaceId = workspaceId || (isOperador
     ? (userProfile?.tenant_id || userProfile?.tenantId || userData?.tenant_id || userData?.tenantId || currentUser?.uid)
     : currentUser?.uid);
@@ -2985,6 +2986,9 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
               canUseWhatsApp === true ? (
                 <WhatsAppTab
                   workspaceId={workspaceId}
+                  currentUser={currentUser}
+                  userProfile={userProfile || userData}
+                  isOperador={isOperador}
                   esPlanFull={esPlanFull}
                   esAbogado={esAbogado}
                   escribania={{
@@ -3311,7 +3315,7 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
           personas={personas}
           config={config}
           onClose={() => setSelectedPagareForPreview(null)}
-          userData={userProfile}
+          userData={userProfile || userData}
           onUpdatePagare={handleUpdatePagare}
           canUseWhatsApp={canUseWhatsApp}
         />

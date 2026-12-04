@@ -778,9 +778,9 @@ export const ContratosPublicosBeta: React.FC<ContratosPublicosBetaProps> = ({
   onNavigateEscritos,
   canUseWhatsApp,
 }) => {
-  const { workspaceId: hookWorkspaceId, workspaceData } = useWorkspace(currentUser, userData);
+  const { workspaceId: hookWorkspaceId, workspaceData, isOperador } = useWorkspace(currentUser, userData);
   const authUid = auth?.currentUser?.uid || currentUser?.uid || '';
-  const effectiveWorkspaceId = workspaceIdProp || hookWorkspaceId || userData?.tenant_id || authUid;
+  const effectiveWorkspaceId = workspaceIdProp || hookWorkspaceId || userData?.tenant_id || userData?.tenantId || authUid;
 
   const isWhatsAppEnabled = useMemo(() => {
     if (typeof canUseWhatsApp === 'boolean') return canUseWhatsApp;
@@ -3194,7 +3194,9 @@ ${cleanPrompt}`;
     try {
       const connected = await checkWhatsAppQrConnected();
       if (!connected) {
-        const aviso = 'Primero vinculá tu WhatsApp escaneando el código QR en Configuración.';
+        const aviso = isOperador
+          ? 'La línea de WhatsApp del estudio aún no está vinculada. Solicitá al titular que escanee el código QR desde su cuenta.'
+          : 'Primero vinculá tu WhatsApp escaneando el código QR en Configuración.';
         try {
           sessionStorage.setItem('olga_wa_qr_notice', aviso);
         } catch {
