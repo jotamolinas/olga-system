@@ -51,6 +51,7 @@ import { WhatsAppTab } from './components/WhatsAppTab';
 import { ExpedientesTab } from './components/ExpedientesTab';
 import { CotizadorPlayero } from './components/CotizadorPlayero';
 import { ContratosPublicosBeta, UocContractAiDraftPayload } from './components/ContratosPublicosBeta';
+import { CobranzasRecibosTab } from './components/CobranzasRecibosTab';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { PWAInstallButton, PWAInstallGuideModal } from './components/PWAInstallBanner';
 
@@ -855,13 +856,14 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
   ]);
 
   // UI Active tabs
-  const [activeTab, setActiveTab] = useState<'tablero' | 'pagares' | 'personas' | 'escritos' | 'config' | 'chat' | 'monitor' | 'planes' | 'pagos' | 'soporte' | 'cuenta' | 'lienzo' | 'facturacion' | 'onboarding-sifen' | 'whatsapp' | 'expedientes' | 'cotizador' | 'contratos_uoc' | 'licitaciones-dncp'>(forceAdmin ? 'monitor' : 'tablero');
+  const [activeTab, setActiveTab] = useState<'tablero' | 'pagares' | 'cobranzas' | 'personas' | 'escritos' | 'config' | 'chat' | 'monitor' | 'planes' | 'pagos' | 'soporte' | 'cuenta' | 'lienzo' | 'facturacion' | 'onboarding-sifen' | 'whatsapp' | 'expedientes' | 'cotizador' | 'contratos_uoc' | 'licitaciones-dncp'>(forceAdmin ? 'monitor' : 'tablero');
 
   useEffect(() => {
     if (isCheckingProfile || !currentUser) return;
     if (esSectorPublicoBeta) {
       const allowedPublicoTabs = new Set<string>([
         'contratos_uoc',
+        'cobranzas',
         'escritos',
         'personas',
         'cuenta',
@@ -2829,6 +2831,20 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                 isSoftBlocked={isSoftBlocked}
                 esPlanFull={esPlanFull}
                 canUseWhatsApp={canUseWhatsApp}
+              />
+            )}
+
+            {activeTab === 'cobranzas' && (
+              <CobranzasRecibosTab
+                currentUser={currentUser}
+                userData={userProfile || userData}
+                customBranding={customBranding}
+                config={config}
+                personas={personas}
+                expedientes={esAbogado ? expedientes : []}
+                logoInstitucional={logoInstitucional}
+                canUseWhatsApp={canUseWhatsApp}
+                esPlanFull={esPlanFull}
               />
             )}
 
