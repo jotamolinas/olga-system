@@ -1,4 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db } from '../services/auth';
+import { useWorkspace } from '../hooks/useWorkspace';
 import {
   RotateCcw,
   Printer,
@@ -86,6 +90,82 @@ export const CONFIG_POR_DEFECTO: ConfiguracionHojaNotarial = {
   textAlign: 'justify',
 };
 
+export type ClaveCalibracionNotarial = 'protocolo' | 'certificacion' | 'concuerda' | 'legalizacion';
+
+export const getFirestoreCalibrationKey = (tipo: TipoDocumentoNotarial): ClaveCalibracionNotarial => {
+  switch (tipo) {
+    case 'Sellado Notarial - Protocolo':
+      return 'protocolo';
+    case 'Certificación de Firmas':
+      return 'certificacion';
+    case 'Concuerda':
+      return 'concuerda';
+    case 'Legalización':
+      return 'legalizacion';
+    default:
+      return 'protocolo';
+  }
+};
+
+const CLAVES_A_TIPO_DOCUMENTO: Record<ClaveCalibracionNotarial, TipoDocumentoNotarial> = {
+  protocolo: 'Sellado Notarial - Protocolo',
+  certificacion: 'Certificación de Firmas',
+  concuerda: 'Concuerda',
+  legalizacion: 'Legalización',
+};
+
+const CLAVES_CALIBRACION_ORDEN: ClaveCalibracionNotarial[] = [
+  'protocolo',
+  'certificacion',
+  'concuerda',
+  'legalizacion',
+];
+
+const normalizarConfiguracionHoja = (parsed: any): ConfiguracionHojaNotarial => {
+  if (!parsed || typeof parsed !== 'object') {
+    return { ...CONFIG_POR_DEFECTO };
+  }
+  const parsedAlign: NotarialTextAlign =
+    parsed.textAlign === 'left' ||
+    parsed.textAlign === 'center' ||
+    parsed.textAlign === 'right' ||
+    parsed.textAlign === 'justify'
+      ? parsed.textAlign
+      : 'justify';
+  return {
+    offsetX: typeof parsed.offsetX === 'number' && Number.isFinite(parsed.offsetX) ? parsed.offsetX : 0,
+    offsetY: typeof parsed.offsetY === 'number' && Number.isFinite(parsed.offsetY) ? parsed.offsetY : 0,
+    fontSizeGlobal: normalizarFontSize(parsed.fontSizeGlobal),
+    fontFamilyGlobal: normalizarFontFamily(parsed.fontFamilyGlobal),
+    interlineadoGlobal:
+      typeof parsed.interlineadoGlobal === 'number' && Number.isFinite(parsed.interlineadoGlobal)
+        ? parsed.interlineadoGlobal
+        : 8.47,
+    margenHorizontal:
+      typeof parsed.margenHorizontal === 'number' && Number.isFinite(parsed.margenHorizontal)
+        ? parsed.margenHorizontal
+        : 0,
+    textBold: typeof parsed.textBold === 'boolean' ? parsed.textBold : false,
+    textItalic: typeof parsed.textItalic === 'boolean' ? parsed.textItalic : false,
+    textUnderline: typeof parsed.textUnderline === 'boolean' ? parsed.textUnderline : false,
+    textAlign: parsedAlign,
+  };
+};
+
+const guardarConfiguracionEnLocalStorage = (
+  tipoDestino: TipoDocumentoNotarial,
+  configToSave: ConfiguracionHojaNotarial
+) => {
+  try {
+    localStorage.setItem(getConfigKey(tipoDestino), JSON.stringify(configToSave));
+    // Guardar también retrocompatibilidad
+    localStorage.setItem(`olga_print_offset_x_${tipoDestino}`, configToSave.offsetX.toString());
+    localStorage.setItem(`olga_print_offset_y_${tipoDestino}`, configToSave.offsetY.toString());
+  } catch (e) {
+    console.error('Error guardando configuración notarial:', e);
+  }
+};
+
 export const getConfigKey = (tipo: TipoDocumentoNotarial): string => {
   switch (tipo) {
     case 'Sellado Notarial - Protocolo':
@@ -105,26 +185,7 @@ export const cargarConfiguracionHoja = (tipo: TipoDocumentoNotarial): Configurac
   try {
     const raw = localStorage.getItem(getConfigKey(tipo));
     if (raw) {
-      const parsed = JSON.parse(raw);
-      const parsedAlign: NotarialTextAlign =
-        parsed.textAlign === 'left' ||
-        parsed.textAlign === 'center' ||
-        parsed.textAlign === 'right' ||
-        parsed.textAlign === 'justify'
-          ? parsed.textAlign
-          : 'justify';
-      return {
-        offsetX: typeof parsed.offsetX === 'number' ? parsed.offsetX : 0,
-        offsetY: typeof parsed.offsetY === 'number' ? parsed.offsetY : 0,
-        fontSizeGlobal: normalizarFontSize(parsed.fontSizeGlobal),
-        fontFamilyGlobal: normalizarFontFamily(parsed.fontFamilyGlobal),
-        interlineadoGlobal: typeof parsed.interlineadoGlobal === 'number' ? parsed.interlineadoGlobal : 8.47,
-        margenHorizontal: typeof parsed.margenHorizontal === 'number' ? parsed.margenHorizontal : 0,
-        textBold: typeof parsed.textBold === 'boolean' ? parsed.textBold : false,
-        textItalic: typeof parsed.textItalic === 'boolean' ? parsed.textItalic : false,
-        textUnderline: typeof parsed.textUnderline === 'boolean' ? parsed.textUnderline : false,
-        textAlign: parsedAlign,
-      };
+      return normalizarConfiguracionHoja(JSON.parse(raw));
     }
     // Retrocompatibilidad con offsets previos si existen
     const legacyX = localStorage.getItem(`olga_print_offset_x_${tipo}`);
@@ -174,12 +235,141 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
   const [textUnderline, setTextUnderline] = useState<boolean>(Boolean(initialConfig.textUnderline));
   const [textAlign, setTextAlign] = useState<NotarialTextAlign>(initialConfig.textAlign || 'justify');
   const [guardadoFeedback, setGuardadoFeedback] = useState<boolean>(false);
+  const [guardandoConfig, setGuardandoConfig] = useState<boolean>(false);
 
-  // Función para guardar en localStorage de forma aislada e independiente según el tipo de hoja
+  // Resolución de sesión y espacio de trabajo (titular/operador) para persistencia en Firestore
+  const [authUser, setAuthUser] = useState<User | null>(() => auth?.currentUser || null);
+  const [perfilUsuarioDoc, setPerfilUsuarioDoc] = useState<any>(null);
+  const [perfilResueltoUid, setPerfilResueltoUid] = useState<string | null>(null);
+  const { workspaceId } = useWorkspace(authUser, perfilUsuarioDoc);
+  const targetWorkspaceId: string | null = workspaceId || authUser?.uid || auth?.currentUser?.uid || null;
+  const [calibracionesMap, setCalibracionesMap] = useState<
+    Partial<Record<ClaveCalibracionNotarial, ConfiguracionHojaNotarial>>
+  >({});
+
+  const isMountedRef = useRef<boolean>(true);
+  const tipoDocumentoRef = useRef<TipoDocumentoNotarial>(tipoInicial);
+  const calibracionesMemoriaRef = useRef<Partial<Record<ClaveCalibracionNotarial, ConfiguracionHojaNotarial>>>({});
+  const plantillasGuardadasEnSesionRef = useRef<Set<ClaveCalibracionNotarial>>(new Set());
+  const feedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const aplicarConfiguracionEnEstado = (config: ConfiguracionHojaNotarial) => {
+    setOffsetX(config.offsetX);
+    setOffsetY(config.offsetY);
+    setFontSizeGlobal(config.fontSizeGlobal);
+    setFontFamilyGlobal(config.fontFamilyGlobal);
+    setInterlineadoGlobal(config.interlineadoGlobal);
+    setMargenHorizontal(config.margenHorizontal);
+    setTextBold(Boolean(config.textBold));
+    setTextItalic(Boolean(config.textItalic));
+    setTextUnderline(Boolean(config.textUnderline));
+    setTextAlign(config.textAlign || 'justify');
+  };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (feedbackTimeoutRef.current) {
+        clearTimeout(feedbackTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    tipoDocumentoRef.current = tipoDocumento;
+  }, [tipoDocumento]);
+
+  useEffect(() => {
+    if (!auth) return;
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Resolver perfil del usuario autenticado para que useWorkspace detecte rol operador -> tenantId del titular
+  useEffect(() => {
+    const uid = authUser?.uid;
+    if (!uid || !db) {
+      setPerfilUsuarioDoc(null);
+      setPerfilResueltoUid(null);
+      return;
+    }
+
+    let activo = true;
+    const cargarPerfilUsuario = async () => {
+      try {
+        const ownSnap = await getDoc(doc(db, 'users', uid));
+        if (!activo) return;
+        setPerfilUsuarioDoc(ownSnap.exists() ? ownSnap.data() : null);
+      } catch (e) {
+        console.warn('No se pudo leer perfil de usuario para resolver workspace:', e);
+      } finally {
+        if (activo) {
+          setPerfilResueltoUid(uid);
+        }
+      }
+    };
+
+    void cargarPerfilUsuario();
+    return () => {
+      activo = false;
+    };
+  }, [authUser?.uid]);
+
+  // Carga inicial desde Firestore: users/{targetWorkspaceId}/notarial_config/calibration
+  useEffect(() => {
+    const uid = authUser?.uid;
+    if (!targetWorkspaceId || !db) return;
+    if (uid && perfilResueltoUid !== uid) return;
+
+    let activo = true;
+    const cargarCalibracionDesdeFirestore = async () => {
+      try {
+        const calRef = doc(db, 'users', targetWorkspaceId, 'notarial_config', 'calibration');
+        const calSnap = await getDoc(calRef);
+        if (!activo || !calSnap.exists()) return;
+
+        const remoteData = calSnap.data();
+        if (!remoteData || typeof remoteData !== 'object') return;
+
+        const mapaCargado: Partial<Record<ClaveCalibracionNotarial, ConfiguracionHojaNotarial>> = {};
+        for (const clave of CLAVES_CALIBRACION_ORDEN) {
+          const rawCfg = (remoteData as Record<string, any>)[clave];
+          if (rawCfg && typeof rawCfg === 'object' && !plantillasGuardadasEnSesionRef.current.has(clave)) {
+            const normalized = normalizarConfiguracionHoja(rawCfg);
+            mapaCargado[clave] = normalized;
+            calibracionesMemoriaRef.current[clave] = normalized;
+            guardarConfiguracionEnLocalStorage(CLAVES_A_TIPO_DOCUMENTO[clave], normalized);
+          }
+        }
+
+        if (Object.keys(mapaCargado).length > 0 && activo) {
+          setCalibracionesMap((prev) => ({ ...prev, ...mapaCargado }));
+        }
+
+        const claveActiva = getFirestoreCalibrationKey(tipoDocumentoRef.current);
+        const configActivaRemota = mapaCargado[claveActiva];
+        if (activo && configActivaRemota && !plantillasGuardadasEnSesionRef.current.has(claveActiva)) {
+          aplicarConfiguracionEnEstado(configActivaRemota);
+        }
+      } catch (e) {
+        console.warn('No se pudo cargar calibración notarial desde Firestore, usando localStorage:', e);
+      }
+    };
+
+    void cargarCalibracionDesdeFirestore();
+    return () => {
+      activo = false;
+    };
+  }, [targetWorkspaceId, perfilResueltoUid, authUser?.uid]);
+
+  // Función para guardar en localStorage (y mapa en memoria/estado) de forma aislada según el tipo de hoja
   const guardarConfiguracionActual = (
     tipoDestino: TipoDocumentoNotarial = tipoDocumento,
     valoresSobrescritos?: Partial<ConfiguracionHojaNotarial>
-  ) => {
+  ): ConfiguracionHojaNotarial => {
     const configToSave: ConfiguracionHojaNotarial = {
       offsetX: valoresSobrescritos?.offsetX !== undefined ? valoresSobrescritos.offsetX : offsetX,
       offsetY: valoresSobrescritos?.offsetY !== undefined ? valoresSobrescritos.offsetY : offsetY,
@@ -192,37 +382,30 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
       textUnderline: valoresSobrescritos?.textUnderline !== undefined ? valoresSobrescritos.textUnderline : textUnderline,
       textAlign: valoresSobrescritos?.textAlign !== undefined ? valoresSobrescritos.textAlign : textAlign,
     };
-    try {
-      localStorage.setItem(getConfigKey(tipoDestino), JSON.stringify(configToSave));
-      // Guardar también retrocompatibilidad
-      localStorage.setItem(`olga_print_offset_x_${tipoDestino}`, configToSave.offsetX.toString());
-      localStorage.setItem(`olga_print_offset_y_${tipoDestino}`, configToSave.offsetY.toString());
-    } catch (e) {
-      console.error('Error guardando configuración notarial:', e);
-    }
+    const clave = getFirestoreCalibrationKey(tipoDestino);
+    calibracionesMemoriaRef.current[clave] = configToSave;
+    setCalibracionesMap((prev) => ({ ...prev, [clave]: configToSave }));
+    guardarConfiguracionEnLocalStorage(tipoDestino, configToSave);
+    return configToSave;
   };
 
   // Cambio de plantilla con persistencia automática de la anterior y carga de la nueva
   const handleCambiarTipoDocumento = (nuevoTipo: TipoDocumentoNotarial) => {
     if (nuevoTipo === tipoDocumento) return;
 
-    // 1. Guardar la configuración actual de la plantilla saliente
+    // 1. Guardar la configuración actual de la plantilla saliente en caché local y memoria
     guardarConfiguracionActual(tipoDocumento);
 
-    // 2. Cargar la configuración independiente de la nueva plantilla entrante
-    const configEntrante = cargarConfiguracionHoja(nuevoTipo);
-    setOffsetX(configEntrante.offsetX);
-    setOffsetY(configEntrante.offsetY);
-    setFontSizeGlobal(configEntrante.fontSizeGlobal);
-    setFontFamilyGlobal(configEntrante.fontFamilyGlobal);
-    setInterlineadoGlobal(configEntrante.interlineadoGlobal);
-    setMargenHorizontal(configEntrante.margenHorizontal);
-    setTextBold(Boolean(configEntrante.textBold));
-    setTextItalic(Boolean(configEntrante.textItalic));
-    setTextUnderline(Boolean(configEntrante.textUnderline));
-    setTextAlign(configEntrante.textAlign || 'justify');
+    // 2. Cargar la configuración independiente de la nueva plantilla entrante (mapa Firestore/memoria -> localStorage -> default)
+    const claveEntrante = getFirestoreCalibrationKey(nuevoTipo);
+    const configEntrante =
+      calibracionesMap[claveEntrante] ||
+      calibracionesMemoriaRef.current[claveEntrante] ||
+      cargarConfiguracionHoja(nuevoTipo);
+    aplicarConfiguracionEnEstado(configEntrante);
 
     // 3. Cambiar el tipo de documento activo
+    tipoDocumentoRef.current = nuevoTipo;
     setTipoDocumento(nuevoTipo);
   };
 
@@ -288,12 +471,42 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
     }
   };
 
-  const handleGuardarConfiguracion = () => {
-    guardarConfiguracionActual(tipoDocumento);
-    setGuardadoFeedback(true);
-    setTimeout(() => {
-      setGuardadoFeedback(false);
-    }, 2000);
+  const handleGuardarConfiguracion = async () => {
+    if (guardandoConfig) return;
+    const tipoActual = tipoDocumento;
+    const clave = getFirestoreCalibrationKey(tipoActual);
+    const configToSave = guardarConfiguracionActual(tipoActual);
+    plantillasGuardadasEnSesionRef.current.add(clave);
+
+    const workspaceDestino = targetWorkspaceId || auth?.currentUser?.uid || null;
+    setGuardandoConfig(true);
+    try {
+      if (workspaceDestino && db) {
+        await setDoc(
+          doc(db, 'users', workspaceDestino, 'notarial_config', 'calibration'),
+          {
+            [clave]: configToSave,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+    } catch (e) {
+      console.warn('No se pudo persistir calibración notarial en Firestore (respaldada en localStorage):', e);
+    } finally {
+      if (isMountedRef.current) {
+        setGuardandoConfig(false);
+        setGuardadoFeedback(true);
+        if (feedbackTimeoutRef.current) {
+          clearTimeout(feedbackTimeoutRef.current);
+        }
+        feedbackTimeoutRef.current = setTimeout(() => {
+          if (isMountedRef.current) {
+            setGuardadoFeedback(false);
+          }
+        }, 2000);
+      }
+    }
   };
 
   // PLANTILLA 1: Certificación de Firmas (Art. 152 Ley 879)
@@ -360,7 +573,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
   const [anioLeg, setAnioLeg] = useState<string>('');
 
   // PLANTILLA 0: Protocolo
-  const TEXTO_DEFECTO_PROTOCOLO = 'PARA REGISTROS PÚBLICOS CIVIL Y COMERCIAL - PROTOCOLO NOTARIAL';
+  const TEXTO_DEFECTO_PROTOCOLO = '';
   const [textoRegistrosPublicos, setTextoRegistrosPublicos] = useState<string>('');
   const [fueEditadoRegistros, setFueEditadoRegistros] = useState<boolean>(false);
   const protocoloTextoVertical = fueEditadoRegistros ? textoRegistrosPublicos : TEXTO_DEFECTO_PROTOCOLO;
@@ -508,7 +721,9 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
     if (!lienzoEl) { window.print(); return; }
 
     const clone = lienzoEl.cloneNode(true) as HTMLElement;
-    clone.style.transform = 'none';
+    clone.style.transform = `translate(${offsetX}mm, ${offsetY}mm)`;
+    clone.style.transformOrigin = 'top left';
+    clone.style.transition = 'none';
 
     // 1. Mostrar texto espejo y ocultar UI interactiva
     clone.querySelectorAll('textarea').forEach((ta) => ta.remove());
@@ -573,7 +788,12 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
         lomo.className = 'caja-fija-lomo';
         lomo.removeAttribute('style');
-        lomo.innerHTML = `<span>${protocoloTextoVertical}</span>`;
+        lomo.innerHTML = '';
+        if (protocoloTextoVertical.trim() !== '') {
+          const lomoSpan = document.createElement('span');
+          lomoSpan.textContent = protocoloTextoVertical;
+          lomo.appendChild(lomoSpan);
+        }
       }
     }
 
@@ -664,6 +884,8 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
       margin: 0mm !important;
       padding: 0mm !important;
       box-shadow: none !important;
+      transform: translate(${offsetX}mm, ${offsetY}mm) !important;
+      transform-origin: top left !important;
       page-break-inside: avoid !important;
       break-inside: avoid !important;
     }
@@ -710,14 +932,14 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
     }
 
     /* CUERPO DE TEXTO DE PROTOCOLO - SIMETRÍA DOBLE FAZ ESTRICTA */
-    /* ANVERSO (Carilla 1 / Frente): Lomo izquierdo a 30mm, margen derecho 30mm */
+    /* ANVERSO (Carilla 1 / Frente): top 64.5mm, left 41.0mm, width 150.0mm */
     .pagina-anverso #notarial-cuerpo-texto,
     .pagina-anverso [id^="notarial-cuerpo-texto"],
     .pagina-anverso .notarial-cuerpo-texto {
       position: absolute !important;
-      top: 42.55mm !important;
-      left: 30.0mm !important;
-      width: 155.9mm !important;
+      top: 64.5mm !important;
+      left: 41.0mm !important;
+      width: 150.0mm !important;
       height: 211.75mm !important;
       line-height: ${interlineadoGlobal}mm !important;
       font-size: ${fontSizeGlobal} !important;
@@ -816,12 +1038,12 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
     #contenedor-hoja-1 #compareciente-cedula-4, #contenedor-hoja-1 .pos-cert-inciso-d-doc { top: 215.5mm !important; left: 154.3mm !important; font-size: 12pt !important; }
     #contenedor-hoja-1 #compareciente-ciudad-4, #contenedor-hoja-1 .pos-cert-inciso-d-dom { top: 225.0mm !important; left: 63.2mm !important; font-size: 12pt !important; }
 
-    #contenedor-hoja-1 #libro-tomo-cf, #contenedor-hoja-1 .pos-cert-tomo { top: 248.0mm !important; left: 80.2mm !important; font-size: 8pt !important; }
+    #contenedor-hoja-1 #libro-tomo-cf, #contenedor-hoja-1 .pos-cert-tomo { top: 244.0mm !important; left: 80.2mm !important; font-size: 8pt !important; }
 
-    #contenedor-hoja-1 #hora-certificacion, #contenedor-hoja-1 .pos-cert-hora { top: 314.5mm !important; left: 79.4mm !important; font-size: 12pt !important; }
-    #contenedor-hoja-1 #dia-certificacion, #contenedor-hoja-1 .pos-cert-dia { top: 314.5mm !important; left: 119.8mm !important; font-size: 12pt !important; }
-    #contenedor-hoja-1 #mes-certificacion, #contenedor-hoja-1 .pos-cert-mes { top: 314.5mm !important; left: 143.1mm !important; font-size: 12pt !important; }
-    #contenedor-hoja-1 #anio-letras-cierre, #contenedor-hoja-1 .pos-cert-anio { top: 321.5mm !important; left: 60.6mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-1 #hora-certificacion, #contenedor-hoja-1 .pos-cert-hora { top: 282.0mm !important; left: 82.0mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-1 #dia-certificacion, #contenedor-hoja-1 .pos-cert-dia { top: 282.0mm !important; left: 120.0mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-1 #mes-certificacion, #contenedor-hoja-1 .pos-cert-mes { top: 282.0mm !important; left: 143.0mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-1 #anio-letras-cierre, #contenedor-hoja-1 .pos-cert-anio { top: 291.5mm !important; left: 62.0mm !important; font-size: 12pt !important; }
 
     /* ==========================================================================
        HOJA 2: CONCUERDA - COORDENADAS MILIMÉTRICAS ESTRICTAS
@@ -866,14 +1088,14 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
     }
 
     #contenedor-hoja-2 #escritura-nro-concuerda, #contenedor-hoja-2 .pos-matriz { top: 84.2mm !important; left: 140.5mm !important; font-size: 12pt !important; }
-    #contenedor-hoja-2 #fojas-concuerda, #contenedor-hoja-2 .pos-folio { top: 95.2mm !important; left: 36.8mm !important; font-size: 12pt !important; }
-    #contenedor-hoja-2 #division-concuerda, #contenedor-hoja-2 .pos-division { top: 95.2mm !important; left: 142.6mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-2 #fojas-concuerda, #contenedor-hoja-2 .pos-folio { top: 93.7mm !important; left: 36.8mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-2 #division-concuerda, #contenedor-hoja-2 .pos-division { top: 93.7mm !important; left: 142.6mm !important; font-size: 12pt !important; }
     #contenedor-hoja-2 #seccion-concuerda, #contenedor-hoja-2 .pos-seccion { top: 105.2mm !important; left: 47.3mm !important; font-size: 12pt !important; }
-    #contenedor-hoja-2 #registro-concuerda, #contenedor-hoja-2 .pos-registro { top: 106.0mm !important; left: 108.7mm !important; font-size: 12pt !important; }
-    #contenedor-hoja-2 #ciudad-concuerda, #contenedor-hoja-2 .pos-asiento { top: 115.5mm !important; left: 78.0mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-2 #registro-concuerda, #contenedor-hoja-2 .pos-registro { top: 104.8mm !important; left: 108.7mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-2 #ciudad-concuerda, #contenedor-hoja-2 .pos-asiento { top: 115.5mm !important; left: 56.0mm !important; font-size: 12pt !important; }
     #contenedor-hoja-2 #notario-nombre-concuerda, #contenedor-hoja-2 .pos-autorizante { top: 126.2mm !important; left: 57.9mm !important; font-size: 12pt !important; }
-    #contenedor-hoja-2 #notario-caracter-concuerda, #contenedor-hoja-2 .pos-caracter { top: 137.2mm !important; left: 90.0mm !important; font-size: 12pt !important; }
-    #contenedor-hoja-2 #copia-concuerda, #contenedor-hoja-2 .pos-copia { top: 147.2mm !important; left: 59.0mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-2 #notario-caracter-concuerda, #contenedor-hoja-2 .pos-caracter { top: 137.2mm !important; left: 60.0mm !important; font-size: 12pt !important; }
+    #contenedor-hoja-2 #copia-concuerda, #contenedor-hoja-2 .pos-copia { top: 147.2mm !important; left: 49.0mm !important; font-size: 12pt !important; }
     #contenedor-hoja-2 #destinatario-concuerda, #contenedor-hoja-2 .pos-destinatario { top: 147.2mm !important; left: 121.4mm !important; font-size: 11.5pt !important; }
     #contenedor-hoja-2 #linea-adicional-concuerda, #contenedor-hoja-2 .pos-linea-adicional { top: 158.2mm !important; left: 26.2mm !important; font-size: 8pt !important; }
     #contenedor-hoja-2 #dia-concuerda, #contenedor-hoja-2 .pos-dia { top: 158.2mm !important; left: 100.3mm !important; font-size: 12pt !important; }
@@ -974,7 +1196,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
     #contenedor-hoja-3 #notaria-titular,
     #contenedor-hoja-3 .pos-leg-notaria {
       top: 97.5mm !important;
-      left: 108.0mm !important;
+      left: 72.0mm !important;
       width: 92.0mm !important;
       height: 5.5mm !important;
       font-weight: bold !important;
@@ -985,7 +1207,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
     #contenedor-hoja-3 #numero-registro,
     #contenedor-hoja-3 .pos-leg-registro {
       top: 111.0mm !important;
-      left: 141.0mm !important;
+      left: 35.0mm !important;
       width: 58.0mm !important;
       height: 5.5mm !important;
       font-weight: normal !important;
@@ -995,8 +1217,8 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
     #contenedor-hoja-3 #fecha-emision-leg,
     #contenedor-hoja-3 .pos-leg-fecha-doc {
-      top: 124.5mm !important;
-      left: 47.0mm !important;
+      top: 137.5mm !important;
+      left: 30.0mm !important;
       width: 40.0mm !important;
       height: 5.5mm !important;
       font-weight: normal !important;
@@ -1006,8 +1228,8 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
     #contenedor-hoja-3 #control-hoja-leg,
     #contenedor-hoja-3 .pos-leg-control {
-      top: 124.5mm !important;
-      left: 102.0mm !important;
+      top: 137.5mm !important;
+      left: 152.0mm !important;
       width: 55.0mm !important;
       height: 5.5mm !important;
       font-weight: normal !important;
@@ -1017,8 +1239,8 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
     #contenedor-hoja-3 #dia-legalizacion,
     #contenedor-hoja-3 .pos-leg-dia {
-      top: 150.0mm !important;
-      left: 127.0mm !important;
+      top: 175.5mm !important;
+      left: 98.0mm !important;
       width: 12.0mm !important;
       height: 5.5mm !important;
       font-weight: normal !important;
@@ -1028,8 +1250,8 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
     #contenedor-hoja-3 #mes-anio-legalizacion,
     #contenedor-hoja-3 .pos-leg-mes {
-      top: 150.0mm !important;
-      left: 156.0mm !important;
+      top: 175.5mm !important;
+      left: 128.0mm !important;
       width: 26.0mm !important;
       height: 5.5mm !important;
       font-weight: normal !important;
@@ -1039,8 +1261,8 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
     #contenedor-hoja-3 #anio-legalizacion,
     #contenedor-hoja-3 .pos-leg-anio {
-      top: 150.0mm !important;
-      left: 195.0mm !important;
+      top: 175.5mm !important;
+      left: 176.0mm !important;
       width: 16.0mm !important;
       height: 5.5mm !important;
       font-weight: normal !important;
@@ -1147,16 +1369,27 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
           display: inline-block !important;
           white-space: nowrap !important;
         }
-        #notarial-cuerpo-texto, .notarial-cuerpo-texto {
+        #notarial-cuerpo-texto,
+        .notarial-cuerpo-texto,
+        .pagina-anverso #notarial-cuerpo-texto,
+        .pagina-anverso .notarial-cuerpo-texto {
           position: absolute !important;
-          top: 42.55mm !important;
-          left: 30.0mm !important;
-          width: 155.9mm !important;
+          top: 64.5mm !important;
+          left: 41.0mm !important;
+          width: 150.0mm !important;
           height: 211.75mm !important;
-          line-height: 8.47mm !important;
+          line-height: ${interlineadoGlobal}mm !important;
           margin: 0mm !important;
           padding: 0mm !important;
           box-sizing: border-box !important;
+        }
+        .pagina-reverso #notarial-cuerpo-texto,
+        .pagina-reverso .notarial-cuerpo-texto {
+          top: 42.55mm !important;
+          left: 25.0mm !important;
+          width: 155.9mm !important;
+          height: 211.75mm !important;
+          line-height: ${interlineadoGlobal}mm !important;
         }
         @media print {
           @page {
@@ -1217,6 +1450,11 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
             transform: none !important;
           }
 
+          #lienzo-notarial {
+            transform: translate(${offsetX}mm, ${offsetY}mm) !important;
+            transform-origin: top left !important;
+          }
+
           .hoja-notarial,
           .contenedor-hoja {
             display: block !important;
@@ -1238,18 +1476,29 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
           /* Hoja 0: Cuerpo de Texto de Protocolo (25 renglones exactos) */
           #notarial-cuerpo-texto,
-          .notarial-cuerpo-texto {
+          .notarial-cuerpo-texto,
+          .pagina-anverso #notarial-cuerpo-texto,
+          .pagina-anverso .notarial-cuerpo-texto {
             display: block !important;
             visibility: visible !important;
             position: absolute !important;
-            top: 42.55mm !important;
-            left: 30.0mm !important;
-            width: 155.9mm !important;
+            top: 64.5mm !important;
+            left: 41.0mm !important;
+            width: 150.0mm !important;
             height: 211.75mm !important;
-            line-height: 8.47mm !important;
+            line-height: ${interlineadoGlobal}mm !important;
             margin: 0mm !important;
             padding: 0mm !important;
             color: #000000 !important;
+          }
+
+          .pagina-reverso #notarial-cuerpo-texto,
+          .pagina-reverso .notarial-cuerpo-texto {
+            top: 42.55mm !important;
+            left: 25.0mm !important;
+            width: 155.9mm !important;
+            height: 211.75mm !important;
+            line-height: ${interlineadoGlobal}mm !important;
           }
 
           /* Controlar el Sello Vertical Exclusivamente desde CSS (Lectura de abajo hacia arriba) */
@@ -1344,10 +1593,10 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
         /* ANVERSO (Impar) */
         .pagina-notarial.anverso .contenido-pagina {
           position: absolute;
-          top: 42.55mm;
-          left: 30.0mm;
-          width: 155.9mm;
-          line-height: 8.47mm; /* 25 renglones exactos */
+          top: 64.5mm;
+          left: 41.0mm;
+          width: 150.0mm;
+          line-height: ${interlineadoGlobal}mm; /* 25 renglones exactos */
         }
         /* REVERSO (Par) */
         .pagina-notarial.reverso .contenido-pagina {
@@ -1355,13 +1604,13 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
           top: 42.55mm;
           left: 25.0mm;
           width: 155.9mm;
-          line-height: 8.47mm;
+          line-height: ${interlineadoGlobal}mm;
         }
         .renglones-container {
           position: absolute;
-          top: 42.55mm;
-          left: 30.0mm;
-          width: 155.9mm;
+          top: 64.5mm;
+          left: 41.0mm;
+          width: 150.0mm;
           height: 211.75mm;
           display: flex;
           flex-direction: column;
@@ -1503,6 +1752,19 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                     +
                   </button>
                 </div>
+                {(offsetX !== 0 || offsetY !== 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOffsetX(0);
+                      setOffsetY(0);
+                    }}
+                    title="Restablecer Offset X e Y a 0mm"
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-900 underline ml-0.5 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
 
               {/* Espaciado vertical (Interlineado) */}
@@ -1597,9 +1859,12 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
               <button
                 type="button"
-                onClick={handleGuardarConfiguracion}
+                disabled={guardandoConfig}
+                onClick={() => void handleGuardarConfiguracion()}
                 title={`Guardar tipografía, calibración y márgenes para "${tipoDocumento}"`}
-                className={`flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border transition-colors ${
+                  guardandoConfig ? 'opacity-70 cursor-wait' : 'cursor-pointer'
+                } ${
                   guardadoFeedback
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                     : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -1613,7 +1878,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                 ) : (
                   <>
                     <Save className="w-3.5 h-3.5 text-slate-600" />
-                    <span>Guardar Config.</span>
+                    <span>{guardandoConfig ? 'Guardando...' : 'Guardar Config.'}</span>
                   </>
                 )}
               </button>
@@ -1868,7 +2133,8 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
             /* Ajuste dinámico de margen horizontal (Indentación In/Out) */
             .ajuste-horizontal-datos,
             .capa-datos-concuerda,
-            .capa-datos-certificacion {
+            .capa-datos-certificacion,
+            .capa-datos-legalizacion {
               transform: translateX(${margenHorizontal}mm) !important;
             }
 
@@ -1903,7 +2169,8 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
               .ajuste-horizontal-datos,
               .capa-datos-concuerda,
-              .capa-datos-certificacion {
+              .capa-datos-certificacion,
+              .capa-datos-legalizacion {
                 transform: translateX(${margenHorizontal}mm) !important;
               }
             }
@@ -1984,12 +2251,12 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                 .pos-cert-inciso-d-doc, #compareciente-cedula-4 { top: 215.5mm !important; left: 154.3mm !important; font-size: 12pt !important; font-weight: bold !important; }
                 .pos-cert-inciso-d-dom, #compareciente-ciudad-4 { top: 225.0mm !important; left: 63.2mm !important; font-size: 12pt !important; font-weight: bold !important; }
 
-                .pos-cert-tomo, #libro-tomo-cf { top: 248.0mm !important; left: 80.2mm !important; font-size: 8pt !important; font-weight: bold !important; }
+                .pos-cert-tomo, #libro-tomo-cf { top: 244.0mm !important; left: 80.2mm !important; font-size: 8pt !important; font-weight: bold !important; }
 
-                .pos-cert-hora, #hora-certificacion { top: 314.5mm !important; left: 79.4mm !important; font-size: 12pt !important; font-weight: bold !important; }
-                .pos-cert-dia, #dia-certificacion   { top: 314.5mm !important; left: 119.8mm !important; font-size: 12pt !important; font-weight: bold !important; }
-                .pos-cert-mes, #mes-certificacion   { top: 314.5mm !important; left: 143.1mm !important; font-size: 12pt !important; font-weight: bold !important; }
-                .pos-cert-anio, #anio-letras-cierre { top: 321.5mm !important; left: 60.6mm !important; font-size: 12pt !important; font-weight: bold !important; }
+                .pos-cert-hora, #hora-certificacion { top: 282.0mm !important; left: 82.0mm !important; font-size: 12pt !important; font-weight: bold !important; }
+                .pos-cert-dia, #dia-certificacion   { top: 282.0mm !important; left: 120.0mm !important; font-size: 12pt !important; font-weight: bold !important; }
+                .pos-cert-mes, #mes-certificacion   { top: 282.0mm !important; left: 143.0mm !important; font-size: 12pt !important; font-weight: bold !important; }
+                .pos-cert-anio, #anio-letras-cierre { top: 291.5mm !important; left: 62.0mm !important; font-size: 12pt !important; font-weight: bold !important; }
 
                 @media print {
                   @page { size: 215.9mm 355.6mm; margin: 0mm !important; }
@@ -2075,29 +2342,29 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                 <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '216.0mm', left: '133.5mm' }}>documento</div>
                 <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '225.5mm', left: '25.0mm' }}>con domicilio en</div>
 
-                {/* Punto SEGUNDO: sincronizado con top: 248.0mm, left: 80.2mm */}
-                <div className="absolute text-slate-400 text-[10pt] font-normal whitespace-nowrap" style={{ top: '238.5mm', left: '25.0mm' }}>
+                {/* Punto SEGUNDO: sincronizado con top: 244.0mm, left: 80.2mm */}
+                <div className="absolute text-slate-400 text-[10pt] font-normal whitespace-nowrap" style={{ top: '234.5mm', left: '25.0mm' }}>
                   <span className="font-bold text-slate-500">SEGUNDO:</span> Que las firmas de las mencionadas personas fueron registradas en el libro correspondiente
                 </div>
-                <div className="absolute text-slate-400 text-[10pt] font-normal whitespace-nowrap" style={{ top: '248.0mm', left: '25.0mm' }}>bajo el folio / libro Nº</div>
-                <div className="absolute text-slate-400 text-[10pt] font-normal whitespace-nowrap" style={{ top: '248.0mm', left: '136.5mm' }}>, en donde se halla consignado el motivo de la certificación.</div>
+                <div className="absolute text-slate-400 text-[10pt] font-normal whitespace-nowrap" style={{ top: '244.0mm', left: '25.0mm' }}>bajo el folio / libro Nº</div>
+                <div className="absolute text-slate-400 text-[10pt] font-normal whitespace-nowrap" style={{ top: '244.0mm', left: '136.5mm' }}>, en donde se halla consignado el motivo de la certificación.</div>
 
                 {/* Punto TERCERO */}
-                <div className="absolute text-slate-400 text-[10pt] font-normal" style={{ top: '268.0mm', left: '25.0mm', right: '25.0mm' }}>
+                <div className="absolute text-slate-400 text-[10pt] font-normal" style={{ top: '256.5mm', left: '25.0mm', right: '25.0mm' }}>
                   <span className="font-bold text-slate-500">TERCERO:</span> Que la presente actuación no autentica la veracidad de los términos del contrato, ni juzga su forma, ni su contenido.
                 </div>
 
-                {/* Punto CUARTO: sincronizado con top: 314.5mm y top: 321.5mm */}
-                <div className="absolute text-slate-400 text-[10pt] font-normal" style={{ top: '303.0mm', left: '25.0mm', right: '25.0mm' }}>
+                {/* Punto CUARTO: sincronizado con top: 282.0mm y top: 291.5mm */}
+                <div className="absolute text-slate-400 text-[10pt] font-normal" style={{ top: '270.5mm', left: '25.0mm', right: '25.0mm' }}>
                   <span className="font-bold text-slate-500">CUARTO:</span> Que esta certificación la efectúo a requerimiento de las personas nombradas en el punto Primero,
                 </div>
-                <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '315.0mm', left: '25.0mm' }}>siendo las</div>
-                <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '315.0mm', left: '98.5mm' }}>horas del día</div>
-                <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '315.0mm', left: '134.5mm' }}>de</div>
-                <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '322.0mm', left: '25.0mm' }}>del año</div>
+                <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '282.5mm', left: '25.0mm' }}>siendo las</div>
+                <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '282.5mm', left: '100.5mm' }}>horas del día</div>
+                <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '282.5mm', left: '134.5mm' }}>de</div>
+                <div className="absolute text-slate-400 text-[10.5pt] font-normal whitespace-nowrap" style={{ top: '292.0mm', left: '25.0mm' }}>del año</div>
 
                 {/* Pie de firma y sello */}
-                <div className="absolute text-center flex flex-col items-center" style={{ top: '338.0mm', left: '58.0mm', width: '100.0mm' }}>
+                <div className="absolute text-center flex flex-col items-center" style={{ top: '312.0mm', left: '58.0mm', width: '100.0mm' }}>
                   <div className="w-60 border-b border-dotted border-slate-300 mb-1"></div>
                   <p className="font-bold text-[9px] uppercase tracking-wider text-slate-400">Firma y Sello del Notario</p>
                 </div>
@@ -2298,7 +2565,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setTomoLibro(e.target.value)} 
                   onKeyDown={handleEnterKey} 
                   placeholder="Libro / Tomo" 
-                  style={{ position: 'absolute', top: '248.0mm', left: '80.2mm', width: '55mm', height: '5.5mm', fontSize: '8pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '244.0mm', left: '80.2mm', width: '55mm', height: '5.5mm', fontSize: '8pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-1 pos-cert-tomo" 
                 />
 
@@ -2310,7 +2577,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setHoraCert(e.target.value)} 
                   onKeyDown={handleEnterKey} 
                   placeholder="Hora" 
-                  style={{ position: 'absolute', top: '314.5mm', left: '79.4mm', width: '18mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '282.0mm', left: '82.0mm', width: '18mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-1 pos-cert-hora" 
                 />
                 <input 
@@ -2320,7 +2587,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setDiaCert(e.target.value)} 
                   onKeyDown={handleEnterKey} 
                   placeholder="Día" 
-                  style={{ position: 'absolute', top: '314.5mm', left: '119.8mm', width: '13mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '282.0mm', left: '120.0mm', width: '13mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-1 pos-cert-dia" 
                 />
                 <input 
@@ -2330,7 +2597,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setMesCert(e.target.value)} 
                   onKeyDown={handleEnterKey} 
                   placeholder="Mes" 
-                  style={{ position: 'absolute', top: '314.5mm', left: '143.1mm', width: '44mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '282.0mm', left: '143.0mm', width: '44mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-1 pos-cert-mes" 
                 />
                 <input 
@@ -2340,7 +2607,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setAnioCert(e.target.value)} 
                   onKeyDown={handleEnterKey} 
                   placeholder="Año en letras (ej. DOS MIL VEINTISÉIS.-)" 
-                  style={{ position: 'absolute', top: '321.5mm', left: '60.6mm', width: '80mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '291.5mm', left: '62.0mm', width: '80mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-1 pos-cert-anio" 
                 />
               </div>
@@ -2396,14 +2663,14 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
 
                 /* Coordenadas absolutas milimétricas para los campos de Concuerda (215.9mm x 355.6mm) */
                 #contenedor-hoja-2 .pos-matriz, #contenedor-hoja-2 #escritura-nro-concuerda, .pos-matriz, #escritura-nro-concuerda { top: 84.2mm !important; left: 140.5mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
-                #contenedor-hoja-2 .pos-folio, #contenedor-hoja-2 #fojas-concuerda, .pos-folio, #fojas-concuerda { top: 95.2mm !important; left: 36.8mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
-                #contenedor-hoja-2 .pos-division, #contenedor-hoja-2 #division-concuerda, .pos-division, #division-concuerda { top: 95.2mm !important; left: 142.6mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
+                #contenedor-hoja-2 .pos-folio, #contenedor-hoja-2 #fojas-concuerda, .pos-folio, #fojas-concuerda { top: 93.7mm !important; left: 36.8mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
+                #contenedor-hoja-2 .pos-division, #contenedor-hoja-2 #division-concuerda, .pos-division, #division-concuerda { top: 93.7mm !important; left: 142.6mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
                 #contenedor-hoja-2 .pos-seccion, #contenedor-hoja-2 #seccion-concuerda, .pos-seccion, #seccion-concuerda { top: 105.2mm !important; left: 47.3mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
-                #contenedor-hoja-2 .pos-registro, #contenedor-hoja-2 #registro-concuerda, .pos-registro, #registro-concuerda { top: 106.0mm !important; left: 108.7mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
-                #contenedor-hoja-2 .pos-asiento, #contenedor-hoja-2 #ciudad-concuerda, .pos-asiento, #ciudad-concuerda { top: 115.5mm !important; left: 78.0mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
+                #contenedor-hoja-2 .pos-registro, #contenedor-hoja-2 #registro-concuerda, .pos-registro, #registro-concuerda { top: 104.8mm !important; left: 108.7mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
+                #contenedor-hoja-2 .pos-asiento, #contenedor-hoja-2 #ciudad-concuerda, .pos-asiento, #ciudad-concuerda { top: 115.5mm !important; left: 56.0mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
                 #contenedor-hoja-2 .pos-autorizante, #contenedor-hoja-2 #notario-nombre-concuerda, .pos-autorizante, #notario-nombre-concuerda { top: 126.2mm !important; left: 57.9mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
-                #contenedor-hoja-2 .pos-caracter, #contenedor-hoja-2 #notario-caracter-concuerda, .pos-caracter, #notario-caracter-concuerda { top: 137.2mm !important; left: 90.0mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
-                #contenedor-hoja-2 .pos-copia, #contenedor-hoja-2 #copia-concuerda, .pos-copia, #copia-concuerda { top: 147.2mm !important; left: 59.0mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
+                #contenedor-hoja-2 .pos-caracter, #contenedor-hoja-2 #notario-caracter-concuerda, .pos-caracter, #notario-caracter-concuerda { top: 137.2mm !important; left: 60.0mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
+                #contenedor-hoja-2 .pos-copia, #contenedor-hoja-2 #copia-concuerda, .pos-copia, #copia-concuerda { top: 147.2mm !important; left: 49.0mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
                 #contenedor-hoja-2 .pos-destinatario, #contenedor-hoja-2 #destinatario-concuerda, .pos-destinatario, #destinatario-concuerda { top: 147.2mm !important; left: 121.4mm !important; font-size: 11.5pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
                 #contenedor-hoja-2 .pos-linea-adicional, #contenedor-hoja-2 #linea-adicional-concuerda, .pos-linea-adicional, #linea-adicional-concuerda { top: 158.2mm !important; left: 26.2mm !important; font-size: 8pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
                 #contenedor-hoja-2 .pos-dia, #contenedor-hoja-2 #dia-concuerda, .pos-dia, #dia-concuerda { top: 158.2mm !important; left: 100.3mm !important; font-size: 12pt !important; font-weight: bold !important; font-family: Arial, Helvetica, sans-serif !important; }
@@ -2523,7 +2790,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                    onChange={(e) => setFolioConcuerda(e.target.value)}
                    onKeyDown={handleEnterKey}
                    placeholder="Fojas"
-                   style={{ position: 'absolute', top: '95.2mm', left: '36.8mm', width: '54mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
+                   style={{ position: 'absolute', top: '93.7mm', left: '36.8mm', width: '54mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
                    className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-2 pos-folio"
                  />
                  
@@ -2534,7 +2801,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                    onChange={(e) => setDivisionConcuerda(e.target.value)}
                    onKeyDown={handleEnterKey}
                    placeholder="Sección (CIVIL)"
-                   style={{ position: 'absolute', top: '95.2mm', left: '142.6mm', width: '44.5mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
+                   style={{ position: 'absolute', top: '93.7mm', left: '142.6mm', width: '44.5mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
                    className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-2 pos-division"
                  />
                  
@@ -2557,7 +2824,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                    onChange={(e) => setRegistroConcuerda(e.target.value)}
                    onKeyDown={handleEnterKey}
                    placeholder="N° Registro"
-                   style={{ position: 'absolute', top: '106.0mm', left: '108.7mm', width: '74mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
+                   style={{ position: 'absolute', top: '104.8mm', left: '108.7mm', width: '74mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
                    className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-2 pos-registro"
                  />
                  
@@ -2568,7 +2835,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                    onChange={(e) => setAsientoConcuerda(e.target.value)}
                    onKeyDown={handleEnterKey}
                    placeholder="Ciudad / Asiento"
-                   style={{ position: 'absolute', top: '115.5mm', left: '78.0mm', width: '105mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
+                   style={{ position: 'absolute', top: '115.5mm', left: '56.0mm', width: '105mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
                    className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-2 pos-asiento"
                  />
                  
@@ -2591,7 +2858,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                    onChange={(e) => setCaracterConcuerda(e.target.value)}
                    onKeyDown={handleEnterKey}
                    placeholder="Carácter (TITULAR / ADSCRIPTO)"
-                   style={{ position: 'absolute', top: '137.2mm', left: '90.0mm', width: '56mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
+                   style={{ position: 'absolute', top: '137.2mm', left: '60.0mm', width: '56mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
                    className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-2 pos-caracter"
                  />
                  
@@ -2603,7 +2870,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                    onChange={(e) => setCopiaConcuerda(e.target.value)}
                    onKeyDown={handleEnterKey}
                    placeholder="Copia (PRIMERA / SEGUNDA)"
-                   style={{ position: 'absolute', top: '147.2mm', left: '59.0mm', width: '38mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
+                   style={{ position: 'absolute', top: '147.2mm', left: '49.0mm', width: '38mm', height: '6mm', fontSize: '12pt', fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', whiteSpace: 'nowrap' }}
                    className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold campo-hoja-2 pos-copia"
                  />
                  
@@ -2724,13 +2991,13 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   outline: none;
                 }
 
-                #contenedor-hoja-3 #notaria-titular, #contenedor-hoja-3 .pos-leg-notaria, #notaria-titular, .pos-leg-notaria { position: absolute !important; top: 97.5mm !important; left: 108.0mm !important; width: 92.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: bold !important; font-style: italic !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
-                #contenedor-hoja-3 #numero-registro, #contenedor-hoja-3 .pos-leg-registro, #numero-registro, .pos-leg-registro { position: absolute !important; top: 111.0mm !important; left: 141.0mm !important; width: 58.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
-                #contenedor-hoja-3 #fecha-emision-leg, #contenedor-hoja-3 .pos-leg-fecha-doc, #fecha-emision-leg, .pos-leg-fecha-doc { position: absolute !important; top: 124.5mm !important; left: 47.0mm !important; width: 40.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
-                #contenedor-hoja-3 #control-hoja-leg, #contenedor-hoja-3 .pos-leg-control, #control-hoja-leg, .pos-leg-control { position: absolute !important; top: 124.5mm !important; left: 102.0mm !important; width: 55.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
-                #contenedor-hoja-3 #dia-legalizacion, #contenedor-hoja-3 .pos-leg-dia, #dia-legalizacion, .pos-leg-dia { position: absolute !important; top: 150.0mm !important; left: 127.0mm !important; width: 12.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
-                #contenedor-hoja-3 #mes-anio-legalizacion, #contenedor-hoja-3 .pos-leg-mes, #mes-anio-legalizacion, .pos-leg-mes { position: absolute !important; top: 150.0mm !important; left: 156.0mm !important; width: 26.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
-                #contenedor-hoja-3 #anio-legalizacion, #contenedor-hoja-3 .pos-leg-anio, #anio-legalizacion, .pos-leg-anio { position: absolute !important; top: 150.0mm !important; left: 195.0mm !important; width: 16.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
+                #contenedor-hoja-3 #notaria-titular, #contenedor-hoja-3 .pos-leg-notaria, #notaria-titular, .pos-leg-notaria { position: absolute !important; top: 97.5mm !important; left: 72.0mm !important; width: 92.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: bold !important; font-style: italic !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
+                #contenedor-hoja-3 #numero-registro, #contenedor-hoja-3 .pos-leg-registro, #numero-registro, .pos-leg-registro { position: absolute !important; top: 111.0mm !important; left: 35.0mm !important; width: 58.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
+                #contenedor-hoja-3 #fecha-emision-leg, #contenedor-hoja-3 .pos-leg-fecha-doc, #fecha-emision-leg, .pos-leg-fecha-doc { position: absolute !important; top: 137.5mm !important; left: 30.0mm !important; width: 40.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
+                #contenedor-hoja-3 #control-hoja-leg, #contenedor-hoja-3 .pos-leg-control, #control-hoja-leg, .pos-leg-control { position: absolute !important; top: 137.5mm !important; left: 152.0mm !important; width: 55.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
+                #contenedor-hoja-3 #dia-legalizacion, #contenedor-hoja-3 .pos-leg-dia, #dia-legalizacion, .pos-leg-dia { position: absolute !important; top: 175.5mm !important; left: 98.0mm !important; width: 12.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
+                #contenedor-hoja-3 #mes-anio-legalizacion, #contenedor-hoja-3 .pos-leg-mes, #mes-anio-legalizacion, .pos-leg-mes { position: absolute !important; top: 175.5mm !important; left: 128.0mm !important; width: 26.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
+                #contenedor-hoja-3 #anio-legalizacion, #contenedor-hoja-3 .pos-leg-anio, #anio-legalizacion, .pos-leg-anio { position: absolute !important; top: 175.5mm !important; left: 176.0mm !important; width: 16.0mm; height: 5.5mm; font-size: 11pt !important; font-weight: normal !important; font-style: normal !important; font-family: "Times New Roman", Times, serif !important; white-space: nowrap !important; }
 
                 @media print {
                   @page { size: 215.9mm 355.6mm; margin: 0mm !important; }
@@ -2793,18 +3060,20 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   </div>
                 </div>
 
-                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '86.0mm', left: '25.0mm' }}>La CORTE SUPREMA DE JUSTICIA, legaliza la firma y</div>
-                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '97.8mm', left: '25.0mm' }}>sello del/la Notario/a y Escribano/a Público/a:</div>
-                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '111.3mm', left: '25.0mm' }}>Titular del Registro Notarial Número:</div>
-                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '124.8mm', left: '25.0mm' }}>de fecha</div>
-                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '124.8mm', left: '84.0mm' }}>Control Nº</div>
-                <div className="absolute text-slate-400 text-[10pt]" style={{ top: '137.5mm', left: '25.0mm', right: '25.0mm' }}>La presente Legalización se realiza sobre un documento de uso notarial expedido a nombre del/la Notario/a solicitante.</div>
-                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '150.3mm', left: '95.0mm' }}>Asunción, a los</div>
-                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '150.3mm', left: '141.0mm' }}>días de</div>
-                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '150.3mm', left: '184.0mm' }}>de</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '86.0mm', left: '25.0mm' }}>La CORTE SUPREMA DE JUSTICIA, legaliza la firma y sello del/la</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '97.8mm', left: '25.0mm' }}>Notario/a Público/a:</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '111.3mm', left: '25.0mm' }}>Nº</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '111.3mm', left: '96.0mm' }}>Titular del Registro Notarial</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '125.0mm', left: '25.0mm' }}>correspondiente a la actuación notarial de fecha y control de hoja:</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '137.8mm', left: '15.0mm' }}>Fecha:</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '137.8mm', left: '128.0mm' }}>Control Nº</div>
+                <div className="absolute text-slate-400 text-[10pt]" style={{ top: '154.0mm', left: '25.0mm', right: '25.0mm' }}>La presente Legalización se realiza sobre un documento de uso notarial expedido a nombre del/la Notario/a solicitante.</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '175.8mm', left: '66.0mm' }}>Asunción, a los</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '175.8mm', left: '112.0mm' }}>días de</div>
+                <div className="absolute text-slate-400 text-[10.5pt] whitespace-nowrap" style={{ top: '175.8mm', left: '160.0mm' }}>del año</div>
 
                 {/* Pie de firma y sello */}
-                <div className="absolute text-center flex flex-col items-center" style={{ top: '205.0mm', left: '58.0mm', width: '100.0mm' }}>
+                <div className="absolute text-center flex flex-col items-center" style={{ top: '215.0mm', left: '58.0mm', width: '100.0mm' }}>
                   <div className="w-60 border-b border-dotted border-slate-300 mb-1"></div>
                   <p className="font-bold text-[9px] uppercase tracking-wider text-slate-400">Firma y Sello de Legalización</p>
                 </div>
@@ -2823,7 +3092,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setNombreNotarioLeg(e.target.value)} 
                   onKeyDown={handleEnterKey}
                   placeholder="Nombre del/la Notario/a"
-                  style={{ position: 'absolute', top: '97.5mm', left: '108.0mm', width: '92mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'bold', fontStyle: 'italic', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '97.5mm', left: '72.0mm', width: '92mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'bold', fontStyle: 'italic', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-bold italic campo-hoja-3 pos-leg-notaria" 
                 />
                 <input 
@@ -2833,7 +3102,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setEscrituraNroLeg(e.target.value)} 
                   onKeyDown={handleEnterKey}
                   placeholder="N° Registro (ej. SEIS (6).-)"
-                  style={{ position: 'absolute', top: '111.0mm', left: '141.0mm', width: '58mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '111.0mm', left: '35.0mm', width: '58mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-normal campo-hoja-3 pos-leg-registro" 
                 />
 
@@ -2845,7 +3114,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setFechaEscrituraLeg(e.target.value)} 
                   onKeyDown={handleEnterKey}
                   placeholder="Fecha doc (ej. 15 de febrero del 2022.-)"
-                  style={{ position: 'absolute', top: '124.5mm', left: '47.0mm', width: '40mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '137.5mm', left: '30.0mm', width: '40mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-normal campo-hoja-3 pos-leg-fecha-doc" 
                 />
                 <input 
@@ -2855,7 +3124,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setHojaSeguridadNroLeg(e.target.value)} 
                   onKeyDown={handleEnterKey}
                   placeholder="N° Control (ej. 000019301.-)"
-                  style={{ position: 'absolute', top: '124.5mm', left: '102.0mm', width: '55mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '137.5mm', left: '152.0mm', width: '55mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-normal campo-hoja-3 pos-leg-control" 
                 />
 
@@ -2867,7 +3136,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setDiaLeg(e.target.value)} 
                   onKeyDown={handleEnterKey}
                   placeholder="Día"
-                  style={{ position: 'absolute', top: '150.0mm', left: '127.0mm', width: '12mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '175.5mm', left: '98.0mm', width: '12mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-normal campo-hoja-3 pos-leg-dia" 
                 />
                 <input 
@@ -2877,7 +3146,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setMesLeg(e.target.value)} 
                   onKeyDown={handleEnterKey}
                   placeholder="Mes"
-                  style={{ position: 'absolute', top: '150.0mm', left: '156.0mm', width: '26mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '175.5mm', left: '128.0mm', width: '26mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-normal campo-hoja-3 pos-leg-mes" 
                 />
                 <input 
@@ -2887,7 +3156,7 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                   onChange={(e) => setAnioLeg(e.target.value)} 
                   onKeyDown={handleEnterKey}
                   placeholder="Año"
-                  style={{ position: 'absolute', top: '150.0mm', left: '195.0mm', width: '16mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
+                  style={{ position: 'absolute', top: '175.5mm', left: '176.0mm', width: '16mm', height: '5.5mm', fontSize: '11pt', fontWeight: 'normal', fontStyle: 'normal', fontFamily: '"Times New Roman", Times, serif', whiteSpace: 'nowrap' }}
                   className="absolute whitespace-nowrap bg-amber-50/40 hover:bg-amber-100/50 focus:bg-white border-b border-dashed border-slate-400 focus:border-amber-500 outline-none px-0.5 transition-colors placeholder:text-slate-400/70 placeholder:font-normal placeholder:italic print:bg-transparent print:border-none print:placeholder-transparent print:p-0 print:shadow-none input-impresion text-black font-normal campo-hoja-3 pos-leg-anio" 
                 />
               </div>
@@ -2915,9 +3184,9 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                         className={` absolute flex flex-col pointer-events-none z-0 print:hidden ${mostrarGuia ? 'opacity-100' : 'opacity-0'}`}
                         style={{
                           position: 'absolute',
-                          top: '42.55mm',
-                          left: isAnverso ? '30.0mm' : '25.0mm',
-                          width: '155.9mm',
+                          top: isAnverso ? '64.5mm' : '42.55mm',
+                          left: isAnverso ? '41.0mm' : '25.0mm',
+                          width: isAnverso ? '150.0mm' : '155.9mm',
                           height: '211.75mm',
                         }}
                       >
@@ -2953,9 +3222,9 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                         className="absolute z-20 bg-transparent text-black outline-none border-none resize-none print:hidden selection:bg-red-100 overflow-hidden"
                         style={{
                           position: 'absolute',
-                          top: '42.55mm',
-                          left: isAnverso ? '30.0mm' : '25.0mm',
-                          width: '155.9mm',
+                          top: isAnverso ? '64.5mm' : '42.55mm',
+                          left: isAnverso ? '41.0mm' : '25.0mm',
+                          width: isAnverso ? '150.0mm' : '155.9mm',
                           height: '211.75mm',
                           lineHeight: `${interlineadoGlobal}mm`,
                           fontSize: fontSizeGlobal,
@@ -2975,9 +3244,9 @@ export const EditorNotarialOficial: React.FC<EditorNotarialOficialProps> = ({ on
                         className="notarial-cuerpo-texto hidden print:block text-black whitespace-pre-wrap"
                         style={{
                           position: 'absolute',
-                          top: '42.55mm',
-                          left: isAnverso ? '30.0mm' : '25.0mm',
-                          width: '155.9mm',
+                          top: isAnverso ? '64.5mm' : '42.55mm',
+                          left: isAnverso ? '41.0mm' : '25.0mm',
+                          width: isAnverso ? '150.0mm' : '155.9mm',
                           height: '211.75mm',
                           lineHeight: `${interlineadoGlobal}mm`,
                           fontSize: fontSizeGlobal,

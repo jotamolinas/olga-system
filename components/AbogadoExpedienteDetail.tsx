@@ -70,6 +70,7 @@ import {
   generarRadiografiaActuacionIA,
 } from '../services/gemini';
 import { incrementarUsoIA } from '../services/firestore';
+import { VoiceDocumentButton } from './VoiceDocumentButton';
 
 export const FUEROS_EXPEDIENTE: FueroExpediente[] = [
   'Civil',
@@ -907,6 +908,32 @@ export const AbogadoExpedienteDetail: React.FC<AbogadoExpedienteDetailProps> = (
     });
     return copy;
   }, [actuaciones, sortAsc]);
+
+  const voiceExpedienteContextSummary = useMemo(() => {
+    const headerLines = [
+      `Carátula: ${expediente.caratula || 'Sin carátula'}`,
+      expediente.nroExpediente
+        ? `Expediente N.º: ${expediente.nroExpediente}${expediente.anio ? `/${expediente.anio}` : ''}`
+        : '',
+      `Fuero: ${effectiveFuero}`,
+      expediente.juzgado ? `Juzgado: ${expediente.juzgado}` : '',
+      expediente.tipoJuicio ? `Tipo de juicio: ${expediente.tipoJuicio}` : '',
+      expediente.rolParte ? `Rol de nuestra parte: ${expediente.rolParte}` : '',
+      expediente.estado ? `Estado: ${expediente.estado}` : '',
+    ].filter(Boolean);
+
+    const actuacionesLines = sortedActuaciones.slice(-8).map((a, idx) => {
+      const resumen = a.radiografiaIA?.resumenEjecutivo || a.notaResumen || a.nota || '';
+      return `${idx + 1}. [${a.tipoActuacion}] (${a.fechaNotificacion || 'Sin fecha'}) ${a.archivoNombre}${resumen ? `: ${resumen.slice(0, 350)}` : ''}`;
+    });
+
+    return [
+      headerLines.join('\n'),
+      actuacionesLines.length > 0 ? `Actuaciones en Bóveda:\n${actuacionesLines.join('\n')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }, [expediente, effectiveFuero, sortedActuaciones]);
 
   // Plazos pendientes del cronograma principal
   const pendingPlazos = useMemo(
@@ -2760,6 +2787,35 @@ export const AbogadoExpedienteDetail: React.FC<AbogadoExpedienteDetailProps> = (
                 className="hidden"
               />
 
+              <VoiceDocumentButton
+                modulo="expedientes"
+                rubro="Abogado"
+                contexto={voiceExpedienteContextSummary}
+                contextType="expediente"
+                mode="draft"
+                esAbogado={true}
+                label="Dictar Escrito"
+                title="Dictar por voz para redactar un borrador de escrito o actuación con contexto de este expediente"
+                contextTitle={expediente.caratula}
+                disabled={isSoftBlocked}
+                onResult={(res) => {
+                  const drafted = cleanDraftForEditor(res.documentText || res.processedText || res.transcript);
+                  if (!drafted) return;
+                  setEditingEscritoId(null);
+                  setEscritoTitulo(inferEscritoTitle(drafted));
+                  setEscritoTexto(drafted);
+                  setPreviousEscritoTexto(null);
+                  setAiEditInstruction('');
+                  setEscritoModalError(null);
+                  setShowExportMenu(false);
+                  setEscritoModalOpen(true);
+                  const activeUid = String(auth?.currentUser?.uid || uid || '').trim();
+                  if (activeUid) void incrementarUsoIA(activeUid);
+                  onToastSuccess('Borrador redactado desde tu dictado de voz. Puedes revisarlo y guardarlo en el expediente.');
+                }}
+                onError={(msg) => setBovedaError(msg)}
+              />
+
               <button
                 type="button"
                 disabled={isSoftBlocked || isUploadingActuacion}
@@ -3626,12 +3682,32 @@ export const AbogadoExpedienteDetail: React.FC<AbogadoExpedienteDetailProps> = (
               }}
               className="flex items-center gap-2"
             >
+              <VoiceDocumentButton
+                modulo="expedientes"
+                rubro="Abogado"
+                contexto={voiceExpedienteContextSummary}
+                contextType="expediente"
+                mode="transcribe"
+                esAbogado={true}
+                compact
+                allowFileFallback
+                title="Dictar consulta o solicitud de escrito por voz al asistente del expediente"
+                contextTitle={expediente.caratula}
+                disabled={sendingChat || resumingCaso || isSoftBlocked}
+                onResult={(res) => {
+                  const dictated = (res.transcript || res.documentText || '').trim();
+                  if (dictated) {
+                    void handleSendChatMessage(dictated);
+                  }
+                }}
+                onError={(msg) => setChatError(msg)}
+              />
               <input
                 type="text"
                 value={chatInput}
                 disabled={sendingChat || resumingCaso || isSoftBlocked}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Consulta sobre las actuaciones de este expediente..."
+                placeholder="Consulta o dicta una actuación sobre este expediente..."
                 className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0b0d11] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-slate-400 dark:focus:border-slate-500 disabled:opacity-50"
               />
               <button
@@ -4093,6 +4169,31 @@ export const AbogadoExpedienteDetail: React.FC<AbogadoExpedienteDetailProps> = (
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <VoiceDocumentButton
+                    modulo="expedientes"
+                    rubro="Abogado"
+                    contexto={voiceExpedienteContextSummary}
+                    contextType="expediente"
+                    mode={escritoTexto.trim() ? 'update' : 'draft'}
+                    esAbogado={true}
+                    compact
+                    label="Dictar"
+                    title="Dictar por voz para redactar o actualizar este escrito judicial con contexto del expediente"
+                    contextTitle={`${expediente.caratula} — ${escritoTitulo || 'Escrito Judicial'}`}
+                    currentText={escritoTexto}
+                    disabled={isAssistingEscrito || isSoftBlocked}
+                    onResult={(res) => {
+                      const updatedText = cleanDraftForEditor(res.documentText || res.processedText || res.transcript);
+                      if (!updatedText) return;
+                      setPreviousEscritoTexto(escritoTexto);
+                      setEscritoTexto(updatedText);
+                      setEscritoModalError(null);
+                      const activeUid = String(auth?.currentUser?.uid || uid || '').trim();
+                      if (activeUid) void incrementarUsoIA(activeUid);
+                      onToastSuccess('Escrito actualizado desde tu dictado de voz.');
+                    }}
+                    onError={(msg) => setEscritoModalError(msg)}
+                  />
                   <input
                     type="text"
                     value={aiEditInstruction}
@@ -4104,7 +4205,7 @@ export const AbogadoExpedienteDetail: React.FC<AbogadoExpedienteDetailProps> = (
                         void handleAplicarEdicionIA();
                       }
                     }}
-                    placeholder="Pedile a O.L.G.A. un ajuste: ej. agregá fundamentos del CPC, cambiá el tono..."
+                    placeholder="Pedile a O.L.G.A. un ajuste o dictalo por voz..."
                     className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-[#12161f] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-slate-400 dark:focus:border-slate-500 disabled:opacity-50"
                   />
                   <button

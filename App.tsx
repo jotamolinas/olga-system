@@ -1089,6 +1089,51 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
   const chatToastTimerRef = useRef<number | null>(null);
   const [pendingFiles, setPendingFiles] = useState<{name: string, data: string, mimeType: string}[]>([]);
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
+  const [oraculoInteractionId, setOraculoInteractionId] = useState<string | null>(null);
+  const [activeOraculoMode, setActiveOraculoMode] = useState<
+    'general' | 'abusos' | 'seprelad' | 'traducir' | 'requerimiento'
+  >('general');
+  const [pendingOraculoSystemInput, setPendingOraculoSystemInput] = useState<string | null>(null);
+
+  const ORACULO_MODE_CONFIG: Record<
+    'general' | 'abusos' | 'seprelad' | 'traducir' | 'requerimiento',
+    { label: string; systemInput: string; defaultPrompt: string }
+  > = {
+    general: {
+      label: 'Asistente General',
+      systemInput:
+        'Cambio de modo en el hilo en curso: retorna al rol general de asistencia jurídica, notarial y contractual de O.L.G.A. Paraguay, conservando intacto todo el contexto de contratos, documentos o expedientes ya analizados en esta interacción.',
+      defaultPrompt: '',
+    },
+    abusos: {
+      label: 'Escáner de Abusos',
+      systemInput:
+        'Cambio de modo en el hilo en curso (herramienta Escáner de Abusos): actúa como Auditor Legal senior especialista en control de cláusulas abusivas en Paraguay. Conserva todo el contexto del contrato, documento o expediente ya analizado en este hilo y detecta cláusulas abusivas, intereses usurarios, penalidades desproporcionadas, renuncias ilegales de derechos o desequilibrios contractuales según el Código Civil Paraguayo (Ley N.º 1.183/85) y normativa concordante, proponiendo redacción correctiva.',
+      defaultPrompt:
+        'Aplica el Escáner de Abusos sobre el contrato, expediente o documento que estamos analizando en este hilo y enumera cada cláusula abusiva, usura o riesgo jurídico detectado.',
+    },
+    seprelad: {
+      label: 'Perfil SEPRELAD',
+      systemInput:
+        'Cambio de modo en el hilo en curso (herramienta Perfil SEPRELAD): actúa como Oficial de Cumplimiento y Prevención de Lavado de Activos (SEPRELAD Paraguay, Ley N.º 1.015/97 y resoluciones vigentes). Conserva intacto todo el contexto documental, partes, montos y fechas ya analizados en este hilo y emite un dictamen estructurado de alerta temprana sobre señales de alerta, origen de fondos, beneficiario final, PEP e inconsistencias financieras.',
+      defaultPrompt:
+        'Emite el dictamen de Perfil SEPRELAD y alerta temprana de cumplimiento sobre la operación, contrato o expediente ya analizado en este hilo.',
+    },
+    traducir: {
+      label: 'Traducir al español',
+      systemInput:
+        'Cambio de modo en el hilo en curso (herramienta Traducción Jurídica): actúa como Traductor Público Jurídico y Notarial de la República del Paraguay. Conserva el contexto de los documentos ya analizados en este hilo y traduce fielmente al español jurídico/notarial paraguayo sin omitir cláusulas, cifras ni fechas.',
+      defaultPrompt:
+        'Traduce al español jurídico y notarial de Paraguay el documento o texto analizado en este hilo.',
+    },
+    requerimiento: {
+      label: 'Redactar Requerimiento',
+      systemInput:
+        'Cambio de modo en el hilo en curso (herramienta Redactor de Requerimientos): actúa como Abogada/Escribana redactora de requerimientos formales. Conserva todos los hechos, inconsistencias y observaciones ya detectadas sobre el contrato o expediente en este hilo y redacta un correo/nota de requerimiento formal y cortés dirigido a las partes solicitando aclaraciones o documentación respaldatoria, delimitado entre ===INICIO_DOCUMENTO=== y ===FIN_DOCUMENTO===.',
+      defaultPrompt:
+        'Redacta un requerimiento formal y cortés solicitando a las partes que aclaren o subsanen las inconsistencias detectadas en el contrato o expediente que venimos analizando.',
+    },
+  };
 
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -1945,14 +1990,22 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
     setConfig(newConfig);
   };
 
-  // Handler for conversational messaging with Olga
-  const handleSendChatMessage = async (overrideText?: string) => {
+  // Handler for conversational messaging with Olga (Interactions API stateful thread + dynamic system_input modes)
+  const handleSendChatMessage = async (
+    overrideText?: string,
+    modeSwitch?: {
+      modeId: 'general' | 'abusos' | 'seprelad' | 'traducir' | 'requerimiento';
+      modeLabel: string;
+      systemInput: string;
+    }
+  ) => {
     if (isSoftBlocked) return;
     const textToSend = typeof overrideText === "string" ? overrideText : chatInput;
     if ((!textToSend.trim() && pendingFiles.length === 0) || chatLoading) return;
 
     const userText = textToSend.trim() || 'Analiza el/los archivos adjuntos.';
     const currentPendingFiles = [...pendingFiles];
+    const effectiveSystemInput = modeSwitch?.systemInput || pendingOraculoSystemInput || undefined;
     
     if (role !== 'admin') {
       const planStr = String(userData?.planActual || userData?.plan || userProfile?.planActual || userProfile?.plan || 'trial').toLowerCase();
@@ -2019,20 +2072,35 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
     
     const streamMsgId = `olga-stream-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
+    if (modeSwitch) {
+      setActiveOraculoMode(modeSwitch.modeId);
+    }
+    setPendingOraculoSystemInput(null);
     setChatInput('');
     setPendingFiles([]);
     setChatMessages(prev => [
       ...prev,
+      ...(modeSwitch
+        ? [
+            {
+              id: `mode-${Date.now()}`,
+              role: 'system_mode',
+              modeLabel: modeSwitch.modeLabel,
+              text: `Modo activo en este hilo: ${modeSwitch.modeLabel}`,
+              timestamp: new Date(),
+            },
+          ]
+        : []),
       { role: 'user', text: userText, timestamp: new Date() },
       { id: streamMsgId, role: 'model', text: '', timestamp: new Date() }
     ]);
     setChatLoading(true);
 
     try {
-      // Limitar historial a los últimos 10 mensajes, omitiendo el saludo inicial de bienvenida y garantizando empezar por 'user'
+      // Limitar historial a los últimos 10 mensajes, omitiendo el saludo inicial de bienvenida y los avisos visuales de cambio de modo
       const rawHistory = chatMessages
         .slice(1)
-        .filter((m) => typeof m?.text === 'string' && m.text.trim().length > 0)
+        .filter((m) => (m.role === 'user' || m.role === 'model') && typeof m?.text === 'string' && m.text.trim().length > 0)
         .slice(-10)
         .map((m) => ({
           role: (m.role === 'user' ? 'user' : 'model') as 'user' | 'model',
@@ -2084,6 +2152,12 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
         attachments,
         {
           systemInstructionExtra: panelContextPrompt,
+          useInteractions: true,
+          previousInteractionId: oraculoInteractionId,
+          systemInput: effectiveSystemInput,
+          onInteractionId: (nextId) => {
+            setOraculoInteractionId(nextId);
+          },
           timeoutMs: 90000,
           onChunk: (textPartial) => {
             setChatMessages(prev =>
@@ -2092,6 +2166,10 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
           }
         }
       );
+
+      if (response.interactionId) {
+        setOraculoInteractionId(response.interactionId);
+      }
 
       const finalResponseText = response.text || 'Entendido. ¿En qué más puedo asistirte dentro del panel?';
       setChatMessages(prev =>
@@ -2126,6 +2204,39 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
     } finally {
       setChatLoading(false);
     }
+  };
+
+  const handleSelectOraculoMode = (
+    modeId: 'general' | 'abusos' | 'seprelad' | 'traducir' | 'requerimiento'
+  ) => {
+    if (isSoftBlocked || chatLoading) return;
+    const modeDef = ORACULO_MODE_CONFIG[modeId];
+    if (modeId === 'general') {
+      setActiveOraculoMode('general');
+      setPendingOraculoSystemInput(modeDef.systemInput);
+      return;
+    }
+    const promptToRun = chatInput.trim() || modeDef.defaultPrompt;
+    void handleSendChatMessage(promptToRun, {
+      modeId,
+      modeLabel: modeDef.label,
+      systemInput: modeDef.systemInput,
+    });
+  };
+
+  const handleResetOraculoThread = () => {
+    if (chatLoading) return;
+    setOraculoInteractionId(null);
+    setActiveOraculoMode('general');
+    setPendingOraculoSystemInput(null);
+    setPendingFiles([]);
+    setChatMessages([
+      {
+        role: 'model',
+        text: '¡Hola! Soy O.L.G.A.. He adaptado este canal de comunicación como tu asistente inteligente dentro de tu panel de control de pagarés y escribanía. Puedes hacerme cualquier consulta legal, estructuración de cuotas, o solicitarme que te ayude a simular condiciones especiales.',
+        timestamp: new Date(),
+      },
+    ]);
   };
 
   const processFile = async (file: File) => {
@@ -3046,7 +3157,32 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                       </div>
                     </div>
 
-                    <div className="shrink-0 flex items-center gap-2">
+                    <div className="shrink-0 flex flex-wrap items-center gap-2">
+                      {activeOraculoMode !== 'general' && (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                          <span>Modo activo: {ORACULO_MODE_CONFIG[activeOraculoMode].label}</span>
+                          <button
+                            type="button"
+                            disabled={chatLoading}
+                            onClick={() => handleSelectOraculoMode('general')}
+                            className="text-slate-400 hover:text-slate-800 cursor-pointer transition-colors"
+                            title="Volver a modo general conservando este hilo"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      )}
+                      {chatMessages.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={chatLoading}
+                          onClick={() => handleResetOraculoThread()}
+                          className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer transition-colors disabled:opacity-50"
+                          title="Iniciar una conversación nueva en El Oráculo"
+                        >
+                          Nuevo hilo
+                        </button>
+                      )}
                       {isSoftBlocked ? (
                         <span className="text-xs font-medium text-red-600 whitespace-nowrap">
                           {tieneOraculoChat ? 'El Oráculo bloqueado' : 'Asistente IA bloqueado'}
@@ -3071,6 +3207,18 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                   <div className="flex-grow overflow-y-auto space-y-4 p-4 bg-slate-50 rounded-3xl border border-slate-100">
                     {chatMessages.map((msg, i) => {
                       if (msg.role === 'model' && !msg.text) return null;
+                      if (msg.role === 'system_mode') {
+                        return (
+                          <div key={msg.id || i} className="flex items-center justify-center py-1">
+                            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 shadow-2xs">
+                              <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
+                              <span>
+                                Cambio de modo en este hilo · <strong className="text-slate-900">{msg.modeLabel}</strong> · Contexto conservado
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      }
                       return (
                       <div key={msg.id || i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                         <div className={`p-4 rounded-3xl max-w-[80%] shadow-sm text-xs md:text-sm font-medium ${msg.role === 'user' ? 'bg-slate-900 text-white rounded-tr-none' : 'bg-white border border-slate-200/60 text-slate-800 rounded-tl-none'}`}>
@@ -3139,37 +3287,57 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                   {/* Question Input form bar */}
                   {(tieneAccesoChat || isSoftBlocked) ? (
                     <div className="flex flex-col gap-1 bg-slate-100 p-2 md:rounded-2xl shrink-0">
-                      {/* Oracle Admin / Full Plan Chips */}
+                      {/* Oracle Admin / Full Plan Chips — Cambio dinámico de modo con system_input en el mismo hilo */}
                       {!isSoftBlocked && (esPlanFull || tieneOraculoChat) && (
                         <div className="flex flex-wrap gap-2 px-2 pt-1 pb-2 border-b border-slate-200/60">
                           <button
                             type="button"
-                            onClick={() => handleSendChatMessage('Actúa como auditor legal. Analiza este documento y enumera cualquier cláusula abusiva, usura o renuncia ilegal de derechos según el Código Civil Paraguayo.')}
-                            className="flex items-center gap-1 px-3 py-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors rounded-xl text-[10px] font-bold border border-rose-200/50"
+                            disabled={chatLoading}
+                            onClick={() => handleSelectOraculoMode('abusos')}
+                            className={`flex items-center gap-1 px-3 py-1.5 transition-colors rounded-xl text-[10px] font-bold border cursor-pointer disabled:opacity-50 ${
+                              activeOraculoMode === 'abusos'
+                                ? 'bg-rose-600 text-white border-rose-600'
+                                : 'bg-rose-50 text-rose-700 hover:bg-rose-100 border-rose-200/50'
+                            }`}
                           >
                             <ShieldAlert className="w-3 h-3" />
                             Escáner de Abusos
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleSendChatMessage('Actúa como Oficial de Cumplimiento. Revisa este texto y emite un dictamen de alerta temprana sobre posibles riesgos de lavado de dinero o inconsistencias financieras.')}
-                            className="flex items-center gap-1 px-3 py-1.5 bg-amber-50 text-amber-700 hover:bg-amber-100 transition-colors rounded-xl text-[10px] font-bold border border-amber-200/50"
+                            disabled={chatLoading}
+                            onClick={() => handleSelectOraculoMode('seprelad')}
+                            className={`flex items-center gap-1 px-3 py-1.5 transition-colors rounded-xl text-[10px] font-bold border cursor-pointer disabled:opacity-50 ${
+                              activeOraculoMode === 'seprelad'
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-amber-50 text-amber-700 hover:bg-amber-100 border-amber-200/50'
+                            }`}
                           >
                             <RefreshCcw className="w-3 h-3" />
                             Perfil SEPRELAD
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleSendChatMessage('Traduce este documento al español, utilizando terminología jurídica y notarial estricta de Paraguay.')}
-                            className="flex items-center gap-1 px-3 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 transition-colors rounded-xl text-[10px] font-bold border border-blue-200/50"
+                            disabled={chatLoading}
+                            onClick={() => handleSelectOraculoMode('traducir')}
+                            className={`flex items-center gap-1 px-3 py-1.5 transition-colors rounded-xl text-[10px] font-bold border cursor-pointer disabled:opacity-50 ${
+                              activeOraculoMode === 'traducir'
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-blue-50 text-blue-700 hover:bg-blue-100 border-blue-200/50'
+                            }`}
                           >
                             <Globe className="w-3 h-3" />
                             Traducir al español
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleSendChatMessage('Redacta un correo formal y cortés solicitando a las partes que aclaren las inconsistencias de este documento.')}
-                            className="flex items-center gap-1 px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors rounded-xl text-[10px] font-bold border border-emerald-200/50"
+                            disabled={chatLoading}
+                            onClick={() => handleSelectOraculoMode('requerimiento')}
+                            className={`flex items-center gap-1 px-3 py-1.5 transition-colors rounded-xl text-[10px] font-bold border cursor-pointer disabled:opacity-50 ${
+                              activeOraculoMode === 'requerimiento'
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border-emerald-200/50'
+                            }`}
                           >
                             <Mail className="w-3 h-3" />
                             Redactar Requerimiento

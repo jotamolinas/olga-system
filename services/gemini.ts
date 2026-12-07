@@ -4,7 +4,12 @@ const CHAT_TIMEOUT_MS = 90000;
 
 export interface SendMessageOptions {
   systemInstructionExtra?: string;
+  systemInput?: string;
+  interactionId?: string | null;
+  previousInteractionId?: string | null;
+  useInteractions?: boolean;
   onChunk?: (textPartial: string) => void;
+  onInteractionId?: (interactionId: string) => void;
   timeoutMs?: number;
 }
 
@@ -13,6 +18,9 @@ const getAuthHeaders = async (): Promise<Record<string, string>> => {
     'Content-Type': 'application/json',
   };
   try {
+    if (!auth?.currentUser && typeof auth?.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
     const user = auth?.currentUser;
     if (user) {
       const token = await user.getIdToken();
@@ -174,6 +182,8 @@ export const sendMessageToOlga = async (
 
   try {
     const headers = await getAuthHeaders();
+    const resolvedInteractionId =
+      options?.interactionId ?? options?.previousInteractionId ?? null;
     const response = await fetch('/api/gemini/chat-stream', {
       method: 'POST',
       headers,
@@ -184,6 +194,14 @@ export const sendMessageToOlga = async (
         lang,
         attachments,
         systemInstructionExtra: options?.systemInstructionExtra,
+        ...(options?.systemInput ? { systemInput: options.systemInput } : {}),
+        ...(resolvedInteractionId
+          ? {
+              previousInteractionId: resolvedInteractionId,
+              interactionId: resolvedInteractionId,
+            }
+          : {}),
+        ...(options?.useInteractions ? { useInteractions: true } : {}),
         timeoutMs,
       }),
     });
@@ -206,6 +224,7 @@ export const sendMessageToOlga = async (
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
     let accumulatedText = '';
+    let capturedInteractionId: string | null = null;
 
     const processLine = (line: string) => {
       const trimmed = line.trim();
@@ -213,7 +232,13 @@ export const sendMessageToOlga = async (
       const jsonStr = trimmed.slice(5).trim();
       if (!jsonStr) return;
 
-      let eventData: { text?: string; error?: string; status?: number; done?: boolean };
+      let eventData: {
+        text?: string;
+        interactionId?: string;
+        error?: string;
+        status?: number;
+        done?: boolean;
+      };
       try {
         eventData = JSON.parse(jsonStr);
       } catch {
@@ -222,6 +247,13 @@ export const sendMessageToOlga = async (
 
       if (eventData.error) {
         throw new Error(sanitizeUserErrorMessage(eventData.error, eventData.status));
+      }
+
+      if (typeof eventData.interactionId === 'string' && eventData.interactionId.trim()) {
+        capturedInteractionId = eventData.interactionId.trim();
+        if (options?.onInteractionId) {
+          options.onInteractionId(capturedInteractionId);
+        }
       }
 
       if (typeof eventData.text === 'string' && eventData.text.length > 0) {
@@ -257,6 +289,7 @@ export const sendMessageToOlga = async (
     return {
       text: accumulatedText,
       functionCalls: null,
+      interactionId: capturedInteractionId,
     };
   } catch (error: any) {
     console.warn('[sendMessageToOlga] Aviso:', error?.message || error);
@@ -1003,6 +1036,133 @@ export const parsePresupuestoConIA = async (
   throw new Error('La IA no devolvió datos válidos para completar el presupuesto.');
 };
 
+export interface AudioToDocumentPayload {
+  audioBase64: string;
+  mimeType: string;
+  modulo: string;
+  rubro?: string;
+  contexto?: string;
+  mode?: 'transcribe' | 'draft' | 'update';
+  contextTitle?: string;
+  currentText?: string;
+  esAbogado?: boolean;
+}
 
+export interface AudioToDocumentResponse {
+  ok: true;
+  transcript: string;
+  documentText: string;
+  processedText: string;
+}
 
+export const audioToDocumentWithIA = async (
+  params: AudioToDocumentPayload
+): Promise<AudioToDocumentResponse> => {
+  const cleanAudio = String(params.audioBase64 || '')
+    .replace(/^data:[^;]+;base64,/i, '')
+    .replace(/\s+/g, '');
+  if (!cleanAudio) {
+    throw new Error('No se capturó audio para procesar el dictado.');
+  }
 
+  const headers = await getAuthHeaders();
+  const payload = await fetchSafeJson<{
+    ok?: boolean;
+    transcript?: unknown;
+    documentText?: unknown;
+    processedText?: unknown;
+  }>(
+    '/api/gemini/audio-to-document',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        audioBase64: cleanAudio,
+        mimeType: params.mimeType || 'audio/webm',
+        modulo: stripBase64FromText(params.modulo, 80) || 'general',
+        rubro: stripBase64FromText(params.rubro, 100),
+        contexto: stripBase64FromText(params.contexto, 14000),
+        mode: params.mode || 'draft',
+        contextTitle: stripBase64FromText(params.contextTitle, 240),
+        currentText: stripBase64FromText(params.currentText, 24000),
+        esAbogado: Boolean(params.esAbogado),
+      }),
+    },
+    {
+      fallbackErrorMsg:
+        'No se pudo procesar el dictado de voz en este momento. Intenta nuevamente.',
+      maxRetries: 1,
+    }
+  );
+
+  const transcript = typeof payload?.transcript === 'string' ? payload.transcript.trim() : '';
+  const rawDocument =
+    typeof payload?.documentText === 'string' && payload.documentText.trim()
+      ? payload.documentText.trim()
+      : typeof payload?.processedText === 'string' && payload.processedText.trim()
+        ? payload.processedText.trim()
+        : transcript;
+
+  if (!transcript && !rawDocument) {
+    throw new Error('No se obtuvo texto del dictado de voz. Intenta hablar más cerca del micrófono.');
+  }
+
+  const cleanTranscript = limpiarLatexJuridico(transcript);
+  const cleanDocument = limpiarLatexJuridico(rawDocument);
+
+  return {
+    ok: true,
+    transcript: cleanTranscript,
+    documentText: cleanDocument,
+    processedText: cleanDocument,
+  };
+};
+
+export interface VoiceDocumentPayload {
+  audioBase64: string;
+  mimeType: string;
+  mode?: 'transcribe' | 'draft' | 'update';
+  contextType?: 'expediente' | 'contrato' | 'escrito' | 'general';
+  modulo?: string;
+  rubro?: string;
+  contextTitle?: string;
+  contextSummary?: string;
+  contexto?: string;
+  currentText?: string;
+  esAbogado?: boolean;
+}
+
+export interface VoiceDocumentResponse {
+  transcript: string;
+  documentText: string;
+  processedText: string;
+}
+
+export const procesarDictadoVozDocumento = async (
+  params: VoiceDocumentPayload
+): Promise<VoiceDocumentResponse> => {
+  const moduloResolved = params.modulo || params.contextType || 'general';
+  const rubroResolved =
+    params.rubro ||
+    (moduloResolved === 'contrato' || moduloResolved === 'contratos'
+      ? 'Sector Público UOC'
+      : params.esAbogado
+        ? 'Abogado'
+        : 'Escribano');
+  const res = await audioToDocumentWithIA({
+    audioBase64: params.audioBase64,
+    mimeType: params.mimeType,
+    modulo: moduloResolved,
+    rubro: rubroResolved,
+    contexto: params.contexto ?? params.contextSummary,
+    mode: params.mode || 'draft',
+    contextTitle: params.contextTitle,
+    currentText: params.currentText,
+    esAbogado: params.esAbogado,
+  });
+  return {
+    transcript: res.transcript,
+    documentText: res.documentText,
+    processedText: res.documentText,
+  };
+};

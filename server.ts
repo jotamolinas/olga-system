@@ -34,7 +34,9 @@ class ApiHttpError extends Error {
   }
 }
 
-const getGenAI = (): GoogleGenAI => {
+let cachedGenAI: GoogleGenAI | null = null;
+
+const getGeminiApiKey = (): string => {
   const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY || '';
   if (!apiKey) {
     console.error('[server] GEMINI_API_KEY/API_KEY no configurada en el entorno del servidor.');
@@ -43,14 +45,66 @@ const getGenAI = (): GoogleGenAI => {
       'El servicio de El Oráculo no está disponible temporalmente. Por favor, intenta nuevamente en unos instantes.'
     );
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+  return apiKey;
+};
+
+const getGenAI = (): GoogleGenAI => {
+  const apiKey = getGeminiApiKey();
+  if (!cachedGenAI) {
+    cachedGenAI = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+  }
+  return cachedGenAI;
+};
+
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/ogg',
+  'audio/aac',
+  'audio/flac',
+  'audio/m4a',
+  'audio/x-m4a',
+]);
+
+const normalizeAudioMime = (rawMime?: unknown): string => {
+  const base = String(rawMime || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  if (base === 'audio/x-wav') return 'audio/wav';
+  if (base === 'audio/m4a' || base === 'audio/x-m4a') return 'audio/mp4';
+  if (ALLOWED_AUDIO_MIME_TYPES.has(base)) return base;
+  return '';
+};
+
+const extractInteractionOutputText = (interaction: any): string => {
+  if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+  let combined = '';
+  for (const step of steps) {
+    if (step?.type === 'model_output' && Array.isArray(step.content)) {
+      for (const item of step.content) {
+        if (item?.type === 'text' && typeof item.text === 'string') {
+          combined += item.text;
+        }
+      }
+    }
+  }
+  return combined.trim();
 };
 
 const COMPATIBLE_MODELS = ['gemini-4-hydrogen'] as const;
@@ -278,6 +332,28 @@ const normalizeGeminiHistory = (rawHistory: unknown): ChatHistoryTurn[] => {
   return alternating;
 };
 
+// Middleware estricto de Firebase Auth para todas las rutas /api/gemini/*
+const verifyFirebaseAuth = async (req: Request, res: Response, next: NextFunction) => {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Unauthorized: autenticación Bearer de Firebase requerida.' });
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    res.status(401).json({ error: 'Unauthorized: token de autenticación vacío.' });
+    return;
+  }
+  try {
+    const decodedToken = await getAdminAuth().verifyIdToken(token);
+    (req as Request & { firebaseUser?: unknown }).firebaseUser = decodedToken;
+    next();
+  } catch (err) {
+    console.warn('[auth] Token de Firebase inválido:', (err as Error)?.message || err);
+    res.status(401).json({ error: 'Unauthorized: sesión inválida o expirada. Inicia sesión nuevamente.' });
+  }
+};
+
 const verifyApiAuth = async (req: Request, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
@@ -302,7 +378,7 @@ const verifyApiAuth = async (req: Request, res: Response, next: NextFunction) =>
     return;
   }
 
-  // En desarrollo local se permite el flujo de preview/dev bypass
+  // En desarrollo local se permite el flujo de preview/dev bypass solo para rutas no-Gemini
   next();
 };
 
@@ -685,14 +761,21 @@ async function startServer() {
     }
   });
 
-  // 1. Streaming de El Oráculo / Chat de O.L.G.A.
-  app.post('/api/gemini/chat-stream', verifyApiAuth, async (req: Request, res: Response) => {
+  // Seguridad obligatoria: TODAS las rutas /api/gemini/* exigen token válido de Firebase Auth
+  app.use('/api/gemini', verifyFirebaseAuth);
+
+  // 1. Streaming de El Oráculo / Chat de O.L.G.A. (soporta Interactions API + cambio dinámico de modo con system_input)
+  app.post('/api/gemini/chat-stream', async (req: Request, res: Response) => {
     const body = req.body as {
       message?: unknown;
       history?: unknown;
       lang?: unknown;
       attachments?: unknown;
       systemInstructionExtra?: unknown;
+      systemInput?: unknown;
+      previousInteractionId?: unknown;
+      interactionId?: unknown;
+      useInteractions?: unknown;
       timeoutMs?: unknown;
     };
 
@@ -702,6 +785,18 @@ async function startServer() {
       typeof body?.systemInstructionExtra === 'string'
         ? body.systemInstructionExtra.slice(0, 40000)
         : undefined;
+    const systemInputText =
+      typeof body?.systemInput === 'string' && body.systemInput.trim()
+        ? body.systemInput.trim().slice(0, 8000)
+        : undefined;
+    const previousInteractionId =
+      typeof body?.previousInteractionId === 'string' && body.previousInteractionId.trim()
+        ? body.previousInteractionId.trim().slice(0, 200)
+        : typeof body?.interactionId === 'string' && body.interactionId.trim()
+          ? body.interactionId.trim().slice(0, 200)
+          : undefined;
+    const useInteractions =
+      body?.useInteractions === true || Boolean(systemInputText) || Boolean(previousInteractionId);
     const rawTimeout = typeof body?.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
       ? body.timeoutMs
       : CHAT_TIMEOUT_MS;
@@ -709,8 +804,11 @@ async function startServer() {
 
     const rawAttachments = Array.isArray(body?.attachments) ? body.attachments.slice(0, MAX_ATTACHMENTS) : [];
     const userParts: ChatPartInput[] = [];
+    const interactionContentParts: Array<Record<string, unknown>> = [];
     if (message) {
-      userParts.push({ text: message.slice(0, 60000) });
+      const clippedMessage = message.slice(0, 60000);
+      userParts.push({ text: clippedMessage });
+      interactionContentParts.push({ type: 'text', text: clippedMessage });
     }
 
     try {
@@ -727,6 +825,25 @@ async function startServer() {
         userParts.push({
           inlineData: { data: cleanData, mimeType },
         });
+        if (mimeType.startsWith('image/')) {
+          interactionContentParts.push({
+            type: 'image',
+            data: cleanData,
+            mime_type: mimeType,
+          });
+        } else if (mimeType === 'application/pdf') {
+          interactionContentParts.push({
+            type: 'document',
+            data: cleanData,
+            mime_type: mimeType,
+          });
+        } else if (mimeType === 'text/plain' || mimeType === 'text/csv') {
+          const decodedText = Buffer.from(cleanData, 'base64').toString('utf8').slice(0, 40000);
+          interactionContentParts.push({
+            type: 'text',
+            text: `[Archivo adjunto ${typeof attObj.name === 'string' ? attObj.name : mimeType}]\n${decodedText}`,
+          });
+        }
       }
     } catch (err) {
       if (err instanceof ApiHttpError) {
@@ -829,131 +946,292 @@ async function startServer() {
       }
     };
 
+    const buildInteractionInputSteps = (opts: {
+      includeHistory: boolean;
+      useSystemInputStep: boolean;
+    }): Array<Record<string, unknown>> => {
+      const steps: Array<Record<string, unknown>> = [];
+      if (opts.includeHistory && normalizedHistory.length > 0) {
+        for (const h of normalizedHistory) {
+          const histText = h.parts
+            .map((p) => (typeof p.text === 'string' ? p.text : ''))
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+          if (!histText) continue;
+          steps.push({
+            type: h.role === 'model' ? 'model_output' : 'user_input',
+            content: [{ type: 'text', text: histText }],
+          });
+        }
+      }
+      if (systemInputText && opts.useSystemInputStep) {
+        steps.push({
+          type: 'system_input',
+          content: [{ type: 'text', text: systemInputText }],
+        });
+        steps.push({
+          type: 'user_input',
+          content: interactionContentParts,
+        });
+      } else if (systemInputText) {
+        steps.push({
+          type: 'user_input',
+          content: [
+            {
+              type: 'text',
+              text: `[CAMBIO DINÁMICO DE MODO / system_input]\n${systemInputText}\n[FIN INSTRUCCIÓN DE MODO]\n`,
+            },
+            ...interactionContentParts,
+          ],
+        });
+      } else {
+        steps.push({
+          type: 'user_input',
+          content: interactionContentParts,
+        });
+      }
+      return steps;
+    };
+
+    const runInteractionStreamAttempt = async (
+      model: string,
+      opts: {
+        prevId?: string;
+        includeHistory: boolean;
+        useSystemInputStep: boolean;
+      }
+    ): Promise<{ emittedAnyText: boolean; interactionId: string | null }> => {
+      const stepsInput = buildInteractionInputSteps({
+        includeHistory: opts.includeHistory,
+        useSystemInputStep: opts.useSystemInputStep,
+      });
+
+      const stream = await raceWithTimeout(
+        ai.interactions.create({
+          model,
+          input: stepsInput as any,
+          ...(opts.prevId ? { previous_interaction_id: opts.prevId } : {}),
+          system_instruction: combinedSystemInstruction,
+          store: true,
+          stream: true,
+          ...(model === 'gemini-4-hydrogen'
+            ? { generation_config: { thinking_level: 'low' as const } }
+            : {}),
+        }),
+        20000,
+        'INTERACTION_OPEN_TIMEOUT'
+      );
+
+      let emittedAnyText = false;
+      let latestInteractionId: string | null = null;
+      const iterator = (stream as AsyncIterable<any>)[Symbol.asyncIterator]();
+
+      while (true) {
+        if (clientClosed) break;
+        if (timedOut || controller.signal.aborted) {
+          throw new Error('TIMEOUT_90S');
+        }
+
+        const nextStep = emittedAnyText
+          ? await raceWithTimeout(iterator.next(), timeoutMs, 'TIMEOUT_90S')
+          : await raceWithTimeout(iterator.next(), 20000, 'STREAM_FIRST_CHUNK_TIMEOUT');
+
+        if (nextStep.done) break;
+        const event = nextStep.value;
+        if (!event || typeof event !== 'object') continue;
+
+        if (
+          (event.event_type === 'interaction.created' || event.event_type === 'interaction.completed') &&
+          typeof event.interaction?.id === 'string' &&
+          event.interaction.id.trim()
+        ) {
+          latestInteractionId = event.interaction.id.trim();
+          writeEvent({ interactionId: latestInteractionId });
+        }
+
+        if (event.event_type === 'step.delta' && event.delta?.type === 'text' && typeof event.delta.text === 'string' && event.delta.text.length > 0) {
+          clearSafetyTimer();
+          emittedAnyText = true;
+          writeEvent({ text: event.delta.text });
+        }
+
+        if (event.event_type === 'error') {
+          const errDetail = event.error?.message || 'Error en el stream de la interacción.';
+          throw new Error(String(errDetail));
+        }
+      }
+
+      return { emittedAnyText, interactionId: latestInteractionId };
+    };
+
     try {
       let lastError: unknown = null;
       let completed = false;
-      const contents = [...normalizedHistory, { role: 'user', parts: userParts }];
 
-      for (const model of COMPATIBLE_MODELS) {
-        if (timedOut || clientClosed || controller.signal.aborted) break;
+      // Camino principal para El Oráculo con estado persistente e inyección de modo via system_input
+      if (useInteractions) {
+        for (const model of COMPATIBLE_MODELS) {
+          if (timedOut || clientClosed || controller.signal.aborted) break;
 
-        const modelConfig: Record<string, unknown> = {
-          systemInstruction: combinedSystemInstruction,
-          maxOutputTokens: 4096,
-        };
+          const attempts: Array<{
+            prevId?: string;
+            includeHistory: boolean;
+            useSystemInputStep: boolean;
+            label: string;
+          }> = [
+            {
+              prevId: previousInteractionId,
+              includeHistory: !previousInteractionId,
+              useSystemInputStep: Boolean(systemInputText),
+              label: 'interactions-primary',
+            },
+          ];
 
-        if (model === 'gemini-4-hydrogen') {
-          modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-        }
+          for (let idx = 0; idx < attempts.length; idx++) {
+            const attempt = attempts[idx];
+            if (timedOut || clientClosed || controller.signal.aborted) break;
+            try {
+              const result = await runInteractionStreamAttempt(model, attempt);
+              if (result.emittedAnyText) {
+                clearSafetyTimer();
+                completed = true;
+                break;
+              }
+            } catch (intErr: unknown) {
+              lastError = intErr;
+              const intErrMsg = String((intErr as { message?: string })?.message || '');
+              const intStatus = extractUpstreamStatus(intErr);
+              console.warn(`[chat-stream:${attempt.label}] Aviso en ${model} (${intStatus}):`, intErrMsg);
 
-        let emittedAnyText = false;
-        let skipSameModelGenerateFallback = false;
-        const attemptController = new AbortController();
-        const onParentAbort = () => attemptController.abort(controller.signal.reason);
-        controller.signal.addEventListener('abort', onParentAbort, { once: true });
+              if (clientClosed) break;
+              if (timedOut || intErrMsg === 'TIMEOUT_90S') {
+                writeEvent({
+                  error: 'La consulta superó el tiempo máximo de espera (90s). Por favor, intenta nuevamente.',
+                  status: 504,
+                });
+                res.end();
+                return;
+              }
+              if (intStatus === 401 || intStatus === 403) {
+                const formatted = formatGeminiError(intErr);
+                writeEvent({ error: formatted.message, status: formatted.status });
+                res.end();
+                return;
+              }
 
-        try {
-          const stream = await raceWithTimeout(
-            ai.models.generateContentStream({
-              model,
-              contents,
-              config: {
-                ...modelConfig,
-                abortSignal: attemptController.signal,
-              },
-            }),
-            15000,
-            'STREAM_OPEN_TIMEOUT'
-          );
+              // Si el esquema remoto no admite el step literal system_input, conservar el mismo previous_interaction_id
+              if (
+                attempt.useSystemInputStep &&
+                intStatus === 400 &&
+                /system_input|step|type|invalid|unknown/i.test(intErrMsg) &&
+                !attempts.some((a) => a.label === 'interactions-same-thread-compat')
+              ) {
+                attempts.push({
+                  prevId: attempt.prevId,
+                  includeHistory: attempt.includeHistory,
+                  useSystemInputStep: false,
+                  label: 'interactions-same-thread-compat',
+                });
+                continue;
+              }
 
-          const iterator = stream[Symbol.asyncIterator]();
-          while (true) {
-            if (clientClosed) break;
-            if (timedOut || controller.signal.aborted) {
-              throw new Error('TIMEOUT_90S');
+              // Si previous_interaction_id expiró o no existe, reconstruir hilo desde history conservando contexto
+              if (
+                attempt.prevId &&
+                (intStatus === 404 || (intStatus === 400 && /previous_interaction_id|interaction|not found|expired/i.test(intErrMsg))) &&
+                !attempts.some((a) => a.label === 'interactions-reseeded-history')
+              ) {
+                attempts.push({
+                  prevId: undefined,
+                  includeHistory: true,
+                  useSystemInputStep: attempt.useSystemInputStep,
+                  label: 'interactions-reseeded-history',
+                });
+                continue;
+              }
             }
-
-            const step = emittedAnyText
-              ? await raceWithTimeout(iterator.next(), timeoutMs, 'TIMEOUT_90S')
-              : await raceWithTimeout(iterator.next(), 15000, 'STREAM_FIRST_CHUNK_TIMEOUT');
-
-            if (step.done) break;
-            clearSafetyTimer();
-
-            const chunkText = step.value?.text || '';
-            if (chunkText) {
-              emittedAnyText = true;
-              writeEvent({ text: chunkText });
-            }
           }
 
-          if (emittedAnyText) {
-            clearSafetyTimer();
-            completed = true;
-            controller.signal.removeEventListener('abort', onParentAbort);
-            break;
-          }
-        } catch (streamErr: unknown) {
-          attemptController.abort();
-          lastError = streamErr;
-          const streamErrMsg = (streamErr as { message?: string })?.message || '';
-          const streamStatus = extractUpstreamStatus(streamErr);
-          console.error(`[sendMessageToOlga] Detalle técnico stream en ${model} (${streamStatus}):`, streamErr);
-
-          if (clientClosed) break;
-          if (timedOut || streamErrMsg === 'TIMEOUT_90S') {
-            writeEvent({
-              error: 'La consulta superó el tiempo máximo de espera (90s). Por favor, intenta nuevamente.',
-              status: 504,
-            });
-            res.end();
-            return;
-          }
-
-          if (streamStatus === 400 || streamStatus === 401 || streamStatus === 403) {
-            const formatted = formatGeminiError(streamErr);
-            writeEvent({ error: formatted.message, status: formatted.status });
-            res.end();
-            return;
-          }
-
-          // Si el modelo respondió con error de API (429/503/404), pasar directo al siguiente modelo
-          if (streamStatus === 429 || streamStatus === 503 || streamStatus === 404) {
-            skipSameModelGenerateFallback = true;
-          }
-        } finally {
-          controller.signal.removeEventListener('abort', onParentAbort);
+          if (completed) break;
         }
+      }
 
-        // Si el stream se estancó sin error explícito de API, usar generateContent como respaldo inmediato
-        if (!emittedAnyText && !skipSameModelGenerateFallback && !timedOut && !clientClosed && !controller.signal.aborted) {
+      // Camino estándar / respaldo si no se usó Interactions o no completó
+      if (!completed && !clientClosed && !timedOut && !controller.signal.aborted) {
+        const effectiveUserParts: ChatPartInput[] = systemInputText
+          ? [{ text: `[CAMBIO DINÁMICO DE MODO / system_input]\n${systemInputText}\n[FIN INSTRUCCIÓN DE MODO]\n` }, ...userParts]
+          : userParts;
+        const contents = [...normalizedHistory, { role: 'user', parts: effectiveUserParts }];
+
+        for (const model of COMPATIBLE_MODELS) {
+          if (timedOut || clientClosed || controller.signal.aborted) break;
+
+          const modelConfig: Record<string, unknown> = {
+            systemInstruction: combinedSystemInstruction,
+            maxOutputTokens: 4096,
+          };
+
+          if (model === 'gemini-4-hydrogen') {
+            modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+          }
+
+          let emittedAnyText = false;
+          let skipSameModelGenerateFallback = false;
+          const attemptController = new AbortController();
+          const onParentAbort = () => attemptController.abort(controller.signal.reason);
+          controller.signal.addEventListener('abort', onParentAbort, { once: true });
+
           try {
-            const response = await raceWithTimeout(
-              ai.models.generateContent({
+            const stream = await raceWithTimeout(
+              ai.models.generateContentStream({
                 model,
                 contents,
-                config: modelConfig,
+                config: {
+                  ...modelConfig,
+                  abortSignal: attemptController.signal,
+                },
               }),
-              60000,
-              'GENERATE_TIMEOUT'
+              15000,
+              'STREAM_OPEN_TIMEOUT'
             );
 
-            const fullText = response?.text || '';
-            if (fullText) {
+            const iterator = stream[Symbol.asyncIterator]();
+            while (true) {
+              if (clientClosed) break;
+              if (timedOut || controller.signal.aborted) {
+                throw new Error('TIMEOUT_90S');
+              }
+
+              const step = emittedAnyText
+                ? await raceWithTimeout(iterator.next(), timeoutMs, 'TIMEOUT_90S')
+                : await raceWithTimeout(iterator.next(), 15000, 'STREAM_FIRST_CHUNK_TIMEOUT');
+
+              if (step.done) break;
               clearSafetyTimer();
-              writeEvent({ text: fullText });
+
+              const chunkText = step.value?.text || '';
+              if (chunkText) {
+                emittedAnyText = true;
+                writeEvent({ text: chunkText });
+              }
+            }
+
+            if (emittedAnyText) {
+              clearSafetyTimer();
               completed = true;
+              controller.signal.removeEventListener('abort', onParentAbort);
               break;
             }
-          } catch (error: unknown) {
-            lastError = error;
-            const formatted = formatGeminiError(error);
-            console.error(`[sendMessageToOlga] Detalle técnico en modelo ${model} (${formatted.status}):`, error);
+          } catch (streamErr: unknown) {
+            attemptController.abort();
+            lastError = streamErr;
+            const streamErrMsg = (streamErr as { message?: string })?.message || '';
+            const streamStatus = extractUpstreamStatus(streamErr);
+            console.error(`[sendMessageToOlga] Detalle técnico stream en ${model} (${streamStatus}):`, streamErr);
 
             if (clientClosed) break;
-
-            const errObj = error as { message?: string };
-            if (timedOut || errObj?.message === 'TIMEOUT_90S') {
+            if (timedOut || streamErrMsg === 'TIMEOUT_90S') {
               writeEvent({
                 error: 'La consulta superó el tiempo máximo de espera (90s). Por favor, intenta nuevamente.',
                 status: 504,
@@ -962,10 +1240,61 @@ async function startServer() {
               return;
             }
 
-            if (formatted.status === 400 || formatted.status === 401 || formatted.status === 403) {
+            if (streamStatus === 400 || streamStatus === 401 || streamStatus === 403) {
+              const formatted = formatGeminiError(streamErr);
               writeEvent({ error: formatted.message, status: formatted.status });
               res.end();
               return;
+            }
+
+            if (streamStatus === 429 || streamStatus === 503 || streamStatus === 404) {
+              skipSameModelGenerateFallback = true;
+            }
+          } finally {
+            controller.signal.removeEventListener('abort', onParentAbort);
+          }
+
+          if (!emittedAnyText && !skipSameModelGenerateFallback && !timedOut && !clientClosed && !controller.signal.aborted) {
+            try {
+              const response = await raceWithTimeout(
+                ai.models.generateContent({
+                  model,
+                  contents,
+                  config: modelConfig,
+                }),
+                60000,
+                'GENERATE_TIMEOUT'
+              );
+
+              const fullText = response?.text || '';
+              if (fullText) {
+                clearSafetyTimer();
+                writeEvent({ text: fullText });
+                completed = true;
+                break;
+              }
+            } catch (error: unknown) {
+              lastError = error;
+              const formatted = formatGeminiError(error);
+              console.error(`[sendMessageToOlga] Detalle técnico en modelo ${model} (${formatted.status}):`, error);
+
+              if (clientClosed) break;
+
+              const errObj = error as { message?: string };
+              if (timedOut || errObj?.message === 'TIMEOUT_90S') {
+                writeEvent({
+                  error: 'La consulta superó el tiempo máximo de espera (90s). Por favor, intenta nuevamente.',
+                  status: 504,
+                });
+                res.end();
+                return;
+              }
+
+              if (formatted.status === 400 || formatted.status === 401 || formatted.status === 403) {
+                writeEvent({ error: formatted.message, status: formatted.status });
+                res.end();
+                return;
+              }
             }
           }
         }
@@ -993,8 +1322,205 @@ async function startServer() {
     }
   });
 
+  // 1B. Dictado por audio a documento/borrador con gemini-4-hydrogen (protegido por verifyFirebaseAuth en /api/gemini)
+  const handleAudioToDocument = async (req: Request, res: Response) => {
+    const body = req.body as {
+      audioBase64?: unknown;
+      mimeType?: unknown;
+      modulo?: unknown;
+      rubro?: unknown;
+      contexto?: unknown;
+      // Compatibilidad retroactiva con campos opcionales
+      contextType?: unknown;
+      contextTitle?: unknown;
+      contextSummary?: unknown;
+      currentText?: unknown;
+      esAbogado?: unknown;
+    };
+
+    const rawAudio = typeof body?.audioBase64 === 'string' ? body.audioBase64 : '';
+    const cleanAudio = rawAudio.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    if (!cleanAudio) {
+      res.status(400).json({ error: 'No se recibió audio para procesar.' });
+      return;
+    }
+    if (cleanAudio.length > 24_000_000) {
+      res.status(413).json({
+        error: 'El audio supera el límite permitido (25 MB). Realiza un dictado más breve.',
+      });
+      return;
+    }
+
+    const cleanMime = normalizeAudioMime(body?.mimeType);
+    if (!cleanMime) {
+      res.status(400).json({
+        error:
+          'Formato de audio no admitido. Usa grabación directa (WebM/MP4) o archivos MP3, WAV u OGG.',
+      });
+      return;
+    }
+
+    const modulo =
+      stripBase64BlobsServer(body?.modulo || body?.contextType, 80).toLowerCase() || 'general';
+    const rubroRaw = stripBase64BlobsServer(body?.rubro, 80);
+    const esAbogado =
+      Boolean(body?.esAbogado) ||
+      /abogad|expedient|litig/i.test(`${rubroRaw} ${modulo}`);
+    const esUoc = /contrato|uoc|sector\s*p[uú]blico/i.test(`${rubroRaw} ${modulo}`);
+    const rubro = rubroRaw || (esUoc ? 'Sector Público UOC' : esAbogado ? 'Abogado' : 'Escribano');
+    const contextTitle = stripBase64BlobsServer(body?.contextTitle, 240);
+    const contextoBase = stripBase64BlobsServer(body?.contexto ?? body?.contextSummary, 16000);
+    const currentText = stripBase64BlobsServer(body?.currentText, 24000);
+
+    let ai: GoogleGenAI;
+    try {
+      ai = getGenAI();
+    } catch (err) {
+      const status = err instanceof ApiHttpError ? err.status : 500;
+      res.status(status).json({ error: (err as Error).message });
+      return;
+    }
+
+    try {
+      const systemInstruction = esUoc
+        ? `Eres O.L.G.A., Asistente Técnico Senior de Unidad Operativa de Contrataciones (UOC) del Sector Público de la República del Paraguay, experta en Ley N.º 7021/2022 y Decreto N.º 2264/2024.
+Reglas obligatorias:
+- Escucha el audio con máxima precisión (términos UOC, ID PAC, RUC, CDP, facturas KuDE, adendas 20%, actas, montos en guaraníes/dólares y fechas).
+- Redacta en español jurídico/administrativo formal de Paraguay, texto plano limpio (PROHIBIDO etiquetas HTML, PROHIBIDO sintaxis LaTeX "$"; escribe siempre "N.º").
+- Nunca inventes datos que no consten en el audio o el contexto; utiliza [COMPLETAR] cuando falte un dato concreto.`
+        : esAbogado
+          ? `${ABOGADO_RULES_STATIC}
+- Escucha el dictado de audio con máxima precisión jurídica (carátulas, juzgados, plazos, CPC/CPP, peticiones y hechos).
+- Devuelve texto plano formal sin etiquetas HTML ni marcas Markdown (** o #).`
+          : `${getSystemInstruction('es')}
+- Escucha el dictado de audio con máxima precisión jurídica y notarial de la República del Paraguay (Ley N.º 1.183/85).
+- Redacta en texto plano limpio (PROHIBIDO etiquetas HTML y sintaxis LaTeX "$"; escribe siempre "N.º").`;
+
+      const promptLines: string[] = [
+        `MÓDULO ACTIVO: ${modulo} | RUBRO: ${rubro}`,
+      ];
+      if (contextTitle) {
+        promptLines.push(`REFERENCIA ACTIVA: ${contextTitle}`);
+      }
+      if (contextoBase) {
+        promptLines.push(`CONTEXTO ACTUAL (EXPEDIENTE / CONTRATO / ESCRITO):\n${contextoBase}`);
+      }
+      if (currentText) {
+        promptLines.push(`BORRADOR ACTUAL A ACTUALIZAR:\n"""\n${currentText}\n"""`);
+      }
+      promptLines.push(
+        `INSTRUCCIONES DE SALIDA JSON:
+1. "transcript": transcripción literal, limpia y fiel en español (Paraguay) de todo lo dictado en el audio.
+2. "documentText": ${
+          currentText
+            ? 'el borrador completo ya actualizado aplicando las indicaciones del dictado sobre el texto actual, listo para usar en español jurídico/administrativo de Paraguay.'
+            : 'la redacción jurídica/administrativa formal y completa (o respuesta técnica accionable si el dictado fue una consulta concreta) basada fielmente en lo dictado y el contexto provisto, lista para insertar o guardar.'
+        }
+Si el audio no contiene voz inteligible, devuelve cadenas vacías en ambos campos.`
+      );
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  data: cleanAudio,
+                  mimeType: cleanMime,
+                },
+              },
+              {
+                text: promptLines.join('\n\n'),
+              },
+            ],
+          },
+        ],
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              transcript: {
+                type: Type.STRING,
+                description: 'Transcripción literal y limpia en español de Paraguay del audio dictado.',
+              },
+              documentText: {
+                type: Type.STRING,
+                description:
+                  'Documento, escrito, cláusula o actuación redactada/actualizada en español jurídico/administrativo formal de Paraguay.',
+              },
+            },
+            required: ['transcript', 'documentText'],
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          maxOutputTokens: 4096,
+        },
+      });
+
+      const rawText = (response.text || '').trim();
+      let transcript = '';
+      let documentText = '';
+
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText) as { transcript?: unknown; documentText?: unknown };
+          transcript = typeof parsed?.transcript === 'string' ? parsed.transcript.trim() : '';
+          documentText = typeof parsed?.documentText === 'string' ? parsed.documentText.trim() : '';
+        } catch {
+          const jsonMatch = rawText.match(/```json\s*([\s\S]*?)\s*```/i) || rawText.match(/(\{[\s\S]*\})/);
+          if (jsonMatch) {
+            try {
+              const parsed = JSON.parse(jsonMatch[1]) as {
+                transcript?: unknown;
+                documentText?: unknown;
+              };
+              transcript = typeof parsed?.transcript === 'string' ? parsed.transcript.trim() : '';
+              documentText =
+                typeof parsed?.documentText === 'string' ? parsed.documentText.trim() : '';
+            } catch {
+              documentText = rawText;
+            }
+          } else {
+            documentText = rawText;
+          }
+        }
+      }
+
+      if (!transcript && !documentText) {
+        res.status(422).json({
+          error:
+            'No se detectó voz inteligible en el audio. Verifica el micrófono e intenta dictar nuevamente.',
+        });
+        return;
+      }
+
+      const finalTranscript = transcript || documentText;
+      const finalDocumentText = documentText || transcript;
+
+      res.json({
+        ok: true,
+        transcript: finalTranscript,
+        documentText: finalDocumentText,
+        processedText: finalDocumentText,
+      });
+    } catch (error: unknown) {
+      console.error('[/api/gemini/audio-to-document] Error:', error);
+      const formatted = formatGeminiError(
+        error,
+        'No se pudo procesar el dictado de audio en este momento. Intenta nuevamente.'
+      );
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  };
+
+  app.post('/api/gemini/audio-to-document', handleAudioToDocument);
+  app.post('/api/gemini/voice-document', handleAudioToDocument);
+
   // 2. Resumen ejecutivo con tool call
-  app.post('/api/gemini/executive-summary', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/executive-summary', async (req: Request, res: Response) => {
     const body = req.body as {
       history?: unknown;
       currentUrl?: unknown;
@@ -1050,7 +1576,7 @@ IMPORTANTE: Incluye este enlace en el campo 'conversationLink' para que la Admin
   });
 
   // 3. Análisis OCR/estructurado de Pagarés
-  app.post('/api/gemini/analyze-pagare', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/analyze-pagare', async (req: Request, res: Response) => {
     const body = req.body as {
       fileBase64?: unknown;
       mimeType?: unknown;
@@ -1152,7 +1678,7 @@ Extrae la siguiente información y preséntala EXACTAMENTE en formato JSON plano
   });
 
   // 4. Redacción asistida de Escritos Oficiales
-  app.post('/api/gemini/redactar-escrito', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/redactar-escrito', async (req: Request, res: Response) => {
     const body = req.body as {
       prompt?: unknown;
       contextoActual?: unknown;
@@ -1314,7 +1840,7 @@ TAREA ESPECÍFICA:
   });
 
   // 4b. Redacción asistida de Notificaciones / Avisos Institucionales (SuperAdmin)
-  app.post('/api/gemini/draft-notification', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/draft-notification', async (req: Request, res: Response) => {
     const body = req.body as {
       draft?: unknown;
       type?: unknown;
@@ -1417,7 +1943,7 @@ Reglas:
   });
 
   // 4c. Análisis IA de Demanda / Cédula de Notificación PDF para Expedientes (Código Procesal Civil PY)
-  app.post('/api/gemini/analyze-expediente-pdf', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/analyze-expediente-pdf', async (req: Request, res: Response) => {
     const body = req.body as {
       fileBase64?: unknown;
       mimeType?: unknown;
@@ -1724,7 +2250,7 @@ INSTRUCCIONES DE ANÁLISIS PROCESAL PARAGUAYO (Ley N° 1.337/88 Código Procesal
   });
 
   // 4c-bis. Radiografía Jurídica Automática IA de Actuación Procesal (Perfil Abogado - CPC/CPP Paraguay)
-  app.post('/api/gemini/radiografia-actuacion', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/radiografia-actuacion', async (req: Request, res: Response) => {
     const body = req.body as {
       fileBase64?: unknown;
       fileUrl?: unknown;
@@ -2116,7 +2642,7 @@ ${nota ? `- Nota previa: ${nota}` : ''}`;
   });
 
   // 4c-ter. Chat IA del Expediente con Memoria Aislada (Perfil Abogado - CPC/CPP Paraguay)
-  app.post('/api/gemini/expediente-chat', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/expediente-chat', async (req: Request, res: Response) => {
     const body = req.body as {
       expediente?: Record<string, unknown>;
       actuaciones?: unknown;
@@ -2319,7 +2845,7 @@ ${dynamicCaseContext}`;
   });
 
   // 4c-quater. Asistente de Edición IA en vivo para Escritos de un Expediente (Perfil Abogado)
-  app.post('/api/gemini/editar-escrito-expediente', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/editar-escrito-expediente', async (req: Request, res: Response) => {
     const body = req.body as {
       expediente?: Record<string, unknown>;
       actuaciones?: unknown;
@@ -2472,7 +2998,7 @@ ${instruccion}`;
   });
 
   // 4d. Redacción IA de Escritos Judiciales (Contestación de Demanda o Impulso Procesal)
-  app.post('/api/gemini/redactar-escrito-judicial', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/redactar-escrito-judicial', async (req: Request, res: Response) => {
     const body = req.body as {
       expediente?: Record<string, unknown>;
       modo?: unknown;
@@ -2706,7 +3232,7 @@ ${instruccionesAdicionales ? `- Indicaciones específicas del caso: ${instruccio
   });
 
   // 4e. Autocompletado IA de Presupuestos por Voz o Texto (Abogados / Estudios Jurídicos)
-  app.post('/api/gemini/parse-presupuesto', verifyApiAuth, async (req: Request, res: Response) => {
+  app.post('/api/gemini/parse-presupuesto', async (req: Request, res: Response) => {
     const body = req.body as {
       texto?: unknown;
       esAbogado?: unknown;

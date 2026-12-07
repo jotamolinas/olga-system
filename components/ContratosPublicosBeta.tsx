@@ -76,6 +76,7 @@ import { useWorkspace } from '../hooks/useWorkspace';
 import { Persona } from '../types';
 import { cargarMembreteUsuario } from '../types/presupuesto';
 import { WhatsAppSendModal } from './WhatsAppSendModal';
+import { VoiceDocumentButton } from './VoiceDocumentButton';
 
 const MAX_DIRECT_IMPORT_BYTES = Math.floor(2.5 * 1024 * 1024);
 const MAX_PDF_PARSE_BYTES = 25 * 1024 * 1024;
@@ -2538,8 +2539,11 @@ Realizá un Análisis Técnico UOC completo de este documento cruzado con el con
     });
   };
 
-  const handleSendUocChat = async (contrato: ContratoPublicoRecord) => {
-    const cleanPrompt = uocChatInput.trim();
+  const handleSendUocChat = async (
+    contrato: ContratoPublicoRecord,
+    overridePrompt?: string
+  ) => {
+    const cleanPrompt = (overridePrompt !== undefined ? overridePrompt : uocChatInput).trim();
     if (!cleanPrompt || sendingUocChat) return;
 
     const nowIso = new Date().toISOString();
@@ -2553,7 +2557,9 @@ Realizá un Análisis Técnico UOC completo de este documento cruzado con el con
     const prevMessages = uocChatByContrato[contrato.id] || [];
     const nextWithUser = [...prevMessages, userMsg];
     persistUocChatMessages(contrato.id, nextWithUser);
-    setUocChatInput('');
+    if (overridePrompt === undefined) {
+      setUocChatInput('');
+    }
     setUocChatError(null);
     setSendingUocChat(true);
 
@@ -6436,6 +6442,37 @@ Reglas:
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <VoiceDocumentButton
+                      modulo="contratos"
+                      rubro="Sector Público UOC"
+                      contexto={buildContractAiDraftPayload(c).summaryText}
+                      contextType="contrato"
+                      mode="draft"
+                      compact
+                      label="Dictar Borrador"
+                      title="Dictar por voz para redactar un memo, nota, adenda o acta UOC con los datos de este contrato"
+                      contextTitle={`${c.proveedor} · ${c.numeroContrato}`}
+                      disabled={sendingUocChat}
+                      onResult={(res) => {
+                        const nowIso = new Date().toISOString();
+                        const userMsg: UocChatMessage = {
+                          id: `uoc_u_${Date.now()}`,
+                          role: 'user',
+                          content: `[Dictado por voz] ${res.transcript}`,
+                          createdAtIso: nowIso,
+                        };
+                        const aiMsg: UocChatMessage = {
+                          id: `uoc_a_${Date.now() + 1}`,
+                          role: 'assistant',
+                          content: res.documentText || res.processedText || res.transcript,
+                          createdAtIso: new Date().toISOString(),
+                        };
+                        const prevMsgs = uocChatByContrato[c.id] || [];
+                        persistUocChatMessages(c.id, [...prevMsgs, userMsg, aiMsg]);
+                        setUocChatError(null);
+                      }}
+                      onError={(msg) => setUocChatError(msg)}
+                    />
                     <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-slate-700 dark:text-slate-300">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
                       <span>Ley 7021/2022</span>
@@ -6683,6 +6720,25 @@ Reglas:
                     }}
                     className="flex items-end gap-2"
                   >
+                    <VoiceDocumentButton
+                      modulo="contratos"
+                      rubro="Sector Público UOC"
+                      contexto={buildContractAiDraftPayload(c).summaryText}
+                      contextType="contrato"
+                      mode="transcribe"
+                      compact
+                      allowFileFallback
+                      title="Dictar consulta o instrucción por voz al Asistente IA UOC"
+                      contextTitle={`${c.proveedor} · ${c.numeroContrato}`}
+                      disabled={sendingUocChat}
+                      onResult={(res) => {
+                        const dictated = (res.transcript || res.documentText || '').trim();
+                        if (dictated) {
+                          void handleSendUocChat(c, dictated);
+                        }
+                      }}
+                      onError={(msg) => setUocChatError(msg)}
+                    />
                     <textarea
                       ref={uocChatInputRef}
                       rows={2}
@@ -6694,7 +6750,7 @@ Reglas:
                           void handleSendUocChat(c);
                         }
                       }}
-                      placeholder="Consultá sobre este contrato, sus documentos del legajo o elegí una sugerencia arriba..."
+                      placeholder="Consultá, dictá por voz o elegí una sugerencia arriba..."
                       className="flex-1 box-border rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/90 focus:bg-white dark:focus:bg-slate-900 focus:border-slate-400 dark:focus:border-slate-500 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none resize-none leading-relaxed"
                     />
                     <button

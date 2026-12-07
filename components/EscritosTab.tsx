@@ -22,6 +22,7 @@ import { Expediente } from '../types';
 import { ModalAdministrarCarpetas, Carpeta } from './ModalAdministrarCarpetas';
 import { EditorNotarialOficial } from './EditorNotarialOficial';
 import { WhatsAppSendModal } from './WhatsAppSendModal';
+import { VoiceDocumentButton } from './VoiceDocumentButton';
 import { generateDocumentPdfBase64, buildWhatsAppDocumentMessage } from '../services/pdfExport';
 import { wrapSignatureBlocksForPrint } from './DocumentoModal';
 import {
@@ -9854,16 +9855,59 @@ export const EscritosTab: React.FC<EscritosTabProps> = ({ currentUser, userProfi
 
               {/* Caja de Requerimiento Legal */}
               <div className="space-y-1.5">
-                <label className="block text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                  {esSectorPublicoBeta ? 'Requerimiento UOC / Instrucción Contractual' : 'Requerimiento Legal / Instrucción Notarial'}
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-[10px] font-black uppercase text-slate-500 tracking-wider">
+                    {esSectorPublicoBeta ? 'Requerimiento UOC / Instrucción Contractual' : 'Requerimiento Legal / Instrucción Notarial'}
+                  </label>
+                  <VoiceDocumentButton
+                    modulo="escritos"
+                    rubro={
+                      esSectorPublicoBeta
+                        ? 'Sector Público UOC'
+                        : esAbogadoEsc
+                          ? 'Abogado'
+                          : 'Escribano'
+                    }
+                    contexto={
+                      uocLoadedContractSnapshot?.summaryText ||
+                      (esSectorPublicoBeta
+                        ? 'Redacción administrativa UOC Paraguay (Ley N.º 7021/2022)'
+                        : esAbogadoEsc
+                          ? 'Redacción jurídica y procesal Paraguay'
+                          : 'Redacción notarial y protocolar Paraguay')
+                    }
+                    contextTitle={
+                      uocLoadedContractSnapshot
+                        ? `${uocLoadedContractSnapshot.proveedor} · ${uocLoadedContractSnapshot.numeroContrato}`
+                        : documentTitle || 'Escrito Oficial'
+                    }
+                    currentText={editorText ? editorText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 12000) : ''}
+                    mode="draft"
+                    esAbogado={esAbogadoEsc}
+                    compact
+                    label="Dictar por voz"
+                    allowFileFallback
+                    title="Dictar por voz el requerimiento y redactar automáticamente el borrador con O.L.G.A. IA"
+                    disabled={isGeneratingAI}
+                    onResult={(res) => {
+                      if (res.transcript) {
+                        setAiPrompt(res.transcript);
+                      }
+                      if (res.documentText) {
+                        setAiDraftProposal(res.documentText);
+                      }
+                      setAiError(null);
+                    }}
+                    onError={(msg) => setAiError(msg)}
+                  />
+                </div>
                 <textarea
                   value={aiPrompt}
                   onChange={(e) => setAiPrompt(e.target.value)}
                   placeholder={
                     esSectorPublicoBeta
-                      ? 'Escribí qué nota, memo o dictamen necesitás redactar, o seleccioná una sugerencia abajo...'
-                      : "Ejemplo: 'Redactar una cláusula de resolución por incumplimiento con mora automática del 2% mensual para compraventa...', o 'Generar borrador de cesión de derechos sobre inmueble en Asunción...' "
+                      ? 'Escribí o dictá por voz qué nota, memo o dictamen necesitás redactar, o seleccioná una sugerencia abajo...'
+                      : "Ejemplo: 'Redactar una cláusula de resolución por incumplimiento con mora automática del 2% mensual para compraventa...', o dictá tu instrucción por voz..."
                   }
                   rows={4}
                   className="w-full box-border p-3.5 bg-slate-50 border border-slate-200 focus:border-[#FF3131] rounded-2xl text-xs font-medium text-slate-900 outline-none transition-colors resize-y leading-relaxed shadow-inner"
