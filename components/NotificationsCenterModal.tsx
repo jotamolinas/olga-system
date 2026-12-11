@@ -57,11 +57,44 @@ export interface NotificationRecipientUser {
   email: string;
   telefono: string;
   nombre: string;
+  displayName?: string;
   razonSocial: string;
   plan: string;
   estadoSuscripcion: 'activo' | 'prueba' | 'pendiente' | 'vencido';
   categoriaCuenta: 'cliente' | 'cortesia' | 'equipo';
 }
+
+const cleanResidualPlaceholders = (text: string): string =>
+  text
+    .replace(/\{[^{}]*\}/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+([!?,.:;])/g, '$1')
+    .replace(/([¡¿])[ \t]+/g, '$1')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim();
+
+const formatEmailTextForRecipients = (
+  rawText: string,
+  recipients: NotificationRecipientUser[]
+): string => {
+  if (!rawText) return '';
+  let result = rawText;
+
+  if (recipients.length === 1) {
+    const onlyUser = recipients[0];
+    const resolvedName =
+      (onlyUser.nombre || onlyUser.displayName || onlyUser.razonSocial || '').trim() || 'cliente';
+    result = result.replace(/\{\s*nombre\s*\}/gi, resolvedName);
+  } else {
+    // Envío masivo (BCC/CCO): generalizar saludos y reemplazos de {nombre}
+    result = result
+      .replace(/¡\s*Hola\s*\{\s*nombre\s*\}\s*!/gi, '¡Hola!')
+      .replace(/\bHola\s*\{\s*nombre\s*\}\s*([!,.:]?)/gi, (_m, punct: string) => `Hola${punct || ''}`)
+      .replace(/\{\s*nombre\s*\}/gi, 'colega');
+  }
+
+  return cleanResidualPlaceholders(result);
+};
 
 export const SEGMENT_OPTIONS: { id: CampaignSegment; label: string }[] = [
   { id: 'all', label: 'Todos los usuarios' },
@@ -244,14 +277,24 @@ export const NotificationsCenterModal: React.FC<NotificationsCenterModalProps> =
     }
   }, [registeredUsers, campaignSegment]);
 
-  const segmentValidEmails = useMemo(() => {
-    const unique = new Set<string>();
+  const segmentValidEmailRecipients = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { email: string; user: NotificationRecipientUser }[] = [];
     segmentedUsers.forEach((u) => {
       const mail = (u.email || '').trim();
-      if (mail && mail.includes('@')) unique.add(mail);
+      const key = mail.toLowerCase();
+      if (mail && mail.includes('@') && !seen.has(key)) {
+        seen.add(key);
+        list.push({ email: mail, user: u });
+      }
     });
-    return Array.from(unique);
+    return list;
   }, [segmentedUsers]);
+
+  const segmentValidEmails = useMemo(
+    () => segmentValidEmailRecipients.map((item) => item.email),
+    [segmentValidEmailRecipients]
+  );
 
   const segmentPhoneUsers = useMemo(() => {
     return segmentedUsers
@@ -391,9 +434,15 @@ export const NotificationsCenterModal: React.FC<NotificationsCenterModalProps> =
 
   if (!isOpen) return null;
 
+  const gmailRecipientsUsers = segmentValidEmailRecipients.map((item) => item.user);
+  const gmailFinalSubject = formatEmailTextForRecipients(campaignSubject, gmailRecipientsUsers);
+  const gmailFinalBody = formatEmailTextForRecipients(campaignBody, gmailRecipientsUsers);
+
   const gmailBccHref =
-    segmentValidEmails.length > 0 && campaignSubject.trim() && campaignBody.trim()
-      ? `https://mail.google.com/mail/?view=cm&fs=1&bcc=${encodeURIComponent(segmentValidEmails.join(','))}&su=${encodeURIComponent(campaignSubject)}&body=${encodeURIComponent(campaignBody)}`
+    segmentValidEmails.length > 0 && gmailFinalSubject && gmailFinalBody
+      ? segmentValidEmails.length === 1
+        ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(segmentValidEmails[0])}&su=${encodeURIComponent(gmailFinalSubject)}&body=${encodeURIComponent(gmailFinalBody)}`
+        : `https://mail.google.com/mail/?view=cm&fs=1&bcc=${encodeURIComponent(segmentValidEmails.join(','))}&su=${encodeURIComponent(gmailFinalSubject)}&body=${encodeURIComponent(gmailFinalBody)}`
       : '#';
 
   return (
@@ -904,55 +953,65 @@ export const NotificationsCenterModal: React.FC<NotificationsCenterModalProps> =
               </div>
 
               {/* Acciones de Email en Lote */}
-              <div className="bg-[#09090b] border border-white/10 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="text-xs min-w-0">
-                  <p className="font-bold text-white">
-                    Envío por Correo Electrónico ({segmentValidEmails.length} emails válidos)
-                  </p>
-                  <p className="text-[11px] text-gray-400 mt-0.5">
-                    Copia los destinatarios o abre Gmail directamente con copia oculta (CCO).
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={segmentValidEmails.length === 0}
-                    onClick={() => handleCopySegmentEmails(segmentValidEmails)}
-                    className="min-h-[38px] px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed text-gray-200 border border-white/10 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    {emailsCopiedCount !== null ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        <span className="text-emerald-300">¡{emailsCopiedCount} correos copiados!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copiar Correos</span>
-                      </>
-                    )}
-                  </button>
+              <div className="bg-[#09090b] border border-white/10 rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs min-w-0">
+                    <p className="font-bold text-white">
+                      Envío por Correo Electrónico ({segmentValidEmails.length}{' '}
+                      {segmentValidEmails.length === 1 ? 'email válido' : 'emails válidos'})
+                    </p>
+                    <p className="text-[11px] text-gray-400 mt-0.5">
+                      {segmentValidEmails.length === 1
+                        ? 'Abre Gmail personalizado con el nombre del destinatario seleccionado.'
+                        : 'Copia los destinatarios o abre Gmail directamente con copia oculta (CCO).'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={segmentValidEmails.length === 0}
+                      onClick={() => handleCopySegmentEmails(segmentValidEmails)}
+                      className="min-h-[38px] px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed text-gray-200 border border-white/10 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      {emailsCopiedCount !== null ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span className="text-emerald-300">¡{emailsCopiedCount} correos copiados!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copiar Correos</span>
+                        </>
+                      )}
+                    </button>
 
-                  <a
-                    href={gmailBccHref}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-disabled={segmentValidEmails.length === 0 || !campaignSubject.trim() || !campaignBody.trim()}
-                    onClick={(e) => {
-                      if (segmentValidEmails.length === 0 || !campaignSubject.trim() || !campaignBody.trim()) {
-                        e.preventDefault();
-                      }
-                    }}
-                    className={`min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors border ${
-                      segmentValidEmails.length > 0 && campaignSubject.trim() && campaignBody.trim()
-                        ? 'bg-blue-600/25 hover:bg-blue-600/40 text-blue-300 border-blue-500/35 cursor-pointer'
-                        : 'bg-white/5 text-gray-500 border-white/5 cursor-not-allowed opacity-60'
-                    }`}
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    Abrir en Gmail (CCO)
-                  </a>
+                    <a
+                      href={gmailBccHref}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-disabled={segmentValidEmails.length === 0 || !gmailFinalSubject || !gmailFinalBody}
+                      onClick={(e) => {
+                        if (segmentValidEmails.length === 0 || !gmailFinalSubject || !gmailFinalBody) {
+                          e.preventDefault();
+                        }
+                      }}
+                      className={`min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors border ${
+                        segmentValidEmails.length > 0 && gmailFinalSubject && gmailFinalBody
+                          ? 'bg-blue-600/25 hover:bg-blue-600/40 text-blue-300 border-blue-500/35 cursor-pointer'
+                          : 'bg-white/5 text-gray-500 border-white/5 cursor-not-allowed opacity-60'
+                      }`}
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      {segmentValidEmails.length === 1 ? 'Abrir en Gmail' : 'Abrir en Gmail (CCO)'}
+                    </a>
+                  </div>
                 </div>
+                <p className="text-[10.5px] text-gray-400 bg-white/[0.03] border border-white/5 rounded-xl px-2.5 py-1.5 leading-snug">
+                  Nota: En envíos masivos por CCO/BCC el saludo con{' '}
+                  <code className="font-mono text-purple-300">{'{nombre}'}</code> se generaliza automáticamente (ej.
+                  «¡Hola!») al abrir Gmail. Si hay 1 solo destinatario, se completa con su nombre.
+                </p>
               </div>
 
               {/* Lista rápida de WhatsApp del segmento */}

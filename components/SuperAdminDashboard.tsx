@@ -3644,11 +3644,25 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
           const emailDestino = (ofertaModalUser.email || '').trim();
           const hasEmail = Boolean(emailDestino);
           const nombreUsuarioDisplay = ofertaModalUser.razonSocial || ofertaModalUser.nombre || emailDestino || 'Usuario';
+          const nombreParaReemplazo =
+            (ofertaModalUser.nombre || (ofertaModalUser as any).displayName || ofertaModalUser.razonSocial || '').trim() ||
+            'cliente';
+          const sanitizarTextoIndividual = (texto: string) =>
+            texto
+              .replace(/\{\s*nombre\s*\}/gi, nombreParaReemplazo)
+              .replace(/\{[^{}]*\}/g, '')
+              .replace(/[ \t]{2,}/g, ' ')
+              .replace(/[ \t]+([!?,.:;])/g, '$1')
+              .replace(/([¡¿])[ \t]+/g, '$1')
+              .replace(/[ \t]+\n/g, '\n')
+              .trim();
+          const ofertaAsuntoLimpio = sanitizarTextoIndividual(ofertaAsunto);
+          const ofertaMensajeLimpio = sanitizarTextoIndividual(ofertaMensaje);
           const whatsappHref = hasPhone
-            ? `https://wa.me/${telefonoLimpio}?text=${encodeURIComponent(ofertaMensaje)}`
+            ? `https://wa.me/${telefonoLimpio}?text=${encodeURIComponent(ofertaMensajeLimpio)}`
             : '#';
           const gmailHref = hasEmail
-            ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(emailDestino)}&su=${encodeURIComponent(ofertaAsunto)}&body=${encodeURIComponent(ofertaMensaje)}`
+            ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(emailDestino)}&su=${encodeURIComponent(ofertaAsuntoLimpio)}&body=${encodeURIComponent(ofertaMensajeLimpio)}`
             : '#';
 
           return (
