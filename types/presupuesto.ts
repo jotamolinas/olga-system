@@ -422,7 +422,7 @@ export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
   {
     id: 'tasa-aut-roggio',
     categoria: 'automotor',
-    descripcion: 'Tasas de Registro del Automotor - Roggio',
+    descripcion: 'Tasas de Registro del Automotor',
     monto: 0,
     tipoIva: 'exenta',
     activo: false,
@@ -439,10 +439,10 @@ export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
 
 export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
   {
-    id: 'srv-honorarios-prof',
-    codigoConcepto: 'HON-PROF',
+    id: 'srv-cert-firmas',
+    codigoConcepto: 'HON-CERT',
     categoriaServicio: 'honorario',
-    descripcion: 'Honorarios Profesionales del Notario Público (Arancel Ley 879/81)',
+    descripcion: 'Certificación de firma (Ley 1307/87 - 3 jornales 2026)',
     cantidad: 1,
     precioUnitario: 0,
     tipoIva: '10',
@@ -450,20 +450,6 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
     montoIva5: 0,
     montoIva10: 0,
     total: 0,
-    activo: false,
-  },
-  {
-    id: 'srv-cert-firmas',
-    codigoConcepto: 'HON-CERT',
-    categoriaServicio: 'honorario',
-    descripcion: 'Certificación de firma (Ley 1307/87 - 3 jornales 2026)',
-    cantidad: 1,
-    precioUnitario: LEY_1307_87_VALORES_2026.certificacionFirma,
-    tipoIva: '10',
-    montoExento: 0,
-    montoIva5: 0,
-    montoIva10: LEY_1307_87_VALORES_2026.certificacionFirma,
-    total: LEY_1307_87_VALORES_2026.certificacionFirma,
     activo: false,
   },
   {

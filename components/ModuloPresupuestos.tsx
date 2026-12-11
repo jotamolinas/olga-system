@@ -50,6 +50,7 @@ import {
   ITEMS_SERVICIOS_HONORARIOS_BASE,
   ITEMS_TASAS_ABOGADO_BASE,
   ITEMS_SERVICIOS_ABOGADO_BASE,
+  LEY_1307_87_VALORES_2026,
   esItemHonorarioProfesional,
   calcularSiguienteNumeroPresupuesto,
   calcularLiquidacionPresupuesto,
@@ -468,26 +469,158 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     };
   });
 
+  const sanitizarTasasEscribania = (lista: ItemTasaReembolso[]): { items: ItemTasaReembolso[]; changed: boolean } => {
+    const legacyTasaMap: Record<string, string> = {
+      'tasa-jud-1': 'Tasa de Inscripción en el RUN / Tasa Judicial (0,85%)',
+      'tasa-hip-1': 'Arancel de Inscripción de Hipoteca / Garantía Real (RUN)',
+      'tasa-aut-1': 'Tasa Registro Automotores y Cédula del Automotor (RUN)',
+    };
+
+    const existingIds = new Set(lista.map((t) => t.id));
+    let changed = false;
+    const updated = lista.map((t) => {
+      if (
+        t.descripcion === 'Tasas de Registro del Automotor - Roggio' ||
+        (t.id === 'tasa-aut-roggio' && t.descripcion.includes('Roggio'))
+      ) {
+        changed = true;
+        return { ...t, descripcion: 'Tasas de Registro del Automotor' };
+      }
+      if (
+        !t.activo &&
+        Number(t.monto) === 0 &&
+        legacyTasaMap[t.id] &&
+        t.descripcion !== legacyTasaMap[t.id]
+      ) {
+        changed = true;
+        return { ...t, descripcion: legacyTasaMap[t.id] };
+      }
+      return t;
+    });
+    const faltantes = ITEMS_TASAS_REEMBOLSO_BASE.filter((base) => !existingIds.has(base.id)).map((b) => ({ ...b }));
+    if (faltantes.length > 0) changed = true;
+    return { items: changed ? [...updated, ...faltantes] : lista, changed };
+  };
+
+  const sanitizarServiciosEscribania = (
+    lista: ItemServicioHonorario[]
+  ): { items: ItemServicioHonorario[]; changed: boolean } => {
+    const baseServiciosById = new Map(ITEMS_SERVICIOS_HONORARIOS_BASE.map((b) => [b.id, b]));
+    let changed = false;
+    const migrated: ItemServicioHonorario[] = [];
+
+    lista.forEach((s) => {
+      if (s.id === 'srv-catastral') {
+        if (s.activo || Number(s.precioUnitario) > 0) {
+          migrated.push(s);
+        } else {
+          changed = true;
+        }
+        return;
+      }
+      if (
+        s.id === 'srv-honorarios-prof' ||
+        s.descripcion === 'Honorarios Profesionales del Notario Público (Arancel Ley 879/81)'
+      ) {
+        if (s.activo && Number(s.precioUnitario) > 0) {
+          migrated.push(s);
+        } else {
+          changed = true;
+        }
+        return;
+      }
+      if (
+        s.id === 'srv-cert-firmas' &&
+        !s.activo &&
+        (Number(s.precioUnitario) === LEY_1307_87_VALORES_2026.certificacionFirma ||
+          Number(s.precioUnitario) === 351231 ||
+          Number(s.total) === LEY_1307_87_VALORES_2026.certificacionFirma ||
+          Number(s.total) === 351231)
+      ) {
+        changed = true;
+        migrated.push({
+          ...s,
+          categoriaServicio: s.categoriaServicio || 'honorario',
+          precioUnitario: 0,
+          montoExento: 0,
+          montoIva5: 0,
+          montoIva10: 0,
+          total: 0,
+        });
+        return;
+      }
+
+      const base = baseServiciosById.get(s.id);
+      if (base) {
+        const necesitaCategoria = !s.categoriaServicio;
+        const esInactivoEnCero = !s.activo && Number(s.precioUnitario) === 0;
+        if (
+          esInactivoEnCero &&
+          (s.descripcion !== base.descripcion ||
+            Number(s.precioUnitario) !== base.precioUnitario ||
+            Number(s.total) !== base.total ||
+            necesitaCategoria)
+        ) {
+          changed = true;
+          migrated.push({ ...base, activo: false });
+          return;
+        }
+        if (necesitaCategoria) {
+          changed = true;
+          migrated.push({ ...s, categoriaServicio: base.categoriaServicio });
+          return;
+        }
+      }
+      migrated.push(s);
+    });
+
+    const migratedIds = new Set(migrated.map((s) => s.id));
+    const faltantes = ITEMS_SERVICIOS_HONORARIOS_BASE.filter((b) => !migratedIds.has(b.id)).map((b) => ({ ...b }));
+    if (faltantes.length > 0) changed = true;
+
+    return { items: changed ? [...migrated, ...faltantes] : lista, changed };
+  };
+
   // Estado de Tasas y Reembolsos
   const [tasas, setTasas] = useState<ItemTasaReembolso[]>(() => {
     try {
       const guardado = localStorage.getItem(storageKeyTasas);
-      if (guardado) return JSON.parse(guardado);
+      if (guardado) {
+        const parsed = JSON.parse(guardado);
+        if (Array.isArray(parsed)) {
+          if (esAbogado) return parsed;
+          const { items, changed } = sanitizarTasasEscribania(parsed);
+          if (changed) {
+            localStorage.setItem(storageKeyTasas, JSON.stringify(items));
+          }
+          return items;
+        }
+      }
     } catch (e) {
       console.warn('Error leyendo tasas guardadas:', e);
     }
-    return defaultTasasBase;
+    return defaultTasasBase.map((t) => ({ ...t }));
   });
 
   // Estado de Servicios y Honorarios
   const [servicios, setServicios] = useState<ItemServicioHonorario[]>(() => {
     try {
       const guardado = localStorage.getItem(storageKeyServicios);
-      if (guardado) return JSON.parse(guardado);
+      if (guardado) {
+        const parsed = JSON.parse(guardado);
+        if (Array.isArray(parsed)) {
+          if (esAbogado) return parsed;
+          const { items, changed } = sanitizarServiciosEscribania(parsed);
+          if (changed) {
+            localStorage.setItem(storageKeyServicios, JSON.stringify(items));
+          }
+          return items;
+        }
+      }
     } catch (e) {
       console.warn('Error leyendo servicios guardados:', e);
     }
-    return defaultServiciosBase;
+    return defaultServiciosBase.map((s) => ({ ...s }));
   });
 
   // Observaciones y condiciones de pago
@@ -532,84 +665,50 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     if (!esAbogado) return;
     try {
       if (!localStorage.getItem('olga_presupuesto_tasas_abogado')) {
-        setTasas((prev) => (prev === ITEMS_TASAS_REEMBOLSO_BASE ? ITEMS_TASAS_ABOGADO_BASE : prev));
+        setTasas((prev) =>
+          prev.every((t) => !t.activo && Number(t.monto) === 0 && !t.id.startsWith('tasa-abog-'))
+            ? ITEMS_TASAS_ABOGADO_BASE.map((t) => ({ ...t }))
+            : prev
+        );
       }
       if (!localStorage.getItem('olga_presupuesto_servicios_abogado')) {
-        setServicios((prev) => (prev === ITEMS_SERVICIOS_HONORARIOS_BASE ? ITEMS_SERVICIOS_ABOGADO_BASE : prev));
+        setServicios((prev) =>
+          prev.every((s) => !s.activo && Number(s.precioUnitario) === 0 && !s.id.startsWith('srv-abog-'))
+            ? ITEMS_SERVICIOS_ABOGADO_BASE.map((s) => ({ ...s }))
+            : prev
+        );
       }
     } catch {}
   }, [esAbogado]);
 
-  // Migración segura de ítems 2025 -> Normativa 2026 solo para Escribanía (!esAbogado) cuando estén inactivos/en cero
+  // Migración segura de ítems 2025 -> Normativa 2026 y limpieza de valores residuales solo para Escribanía (!esAbogado)
   useEffect(() => {
     if (esAbogado) return;
 
-    const legacyTasaMap: Record<string, string> = {
-      'tasa-jud-1': 'Tasa de Inscripción en el RUN / Tasa Judicial (0,85%)',
-      'tasa-hip-1': 'Arancel de Inscripción de Hipoteca / Garantía Real (RUN)',
-      'tasa-aut-1': 'Tasa Registro Automotores y Cédula del Automotor (RUN)',
-    };
-
     setTasas((prev) => {
-      const existingIds = new Set(prev.map((t) => t.id));
-      let changed = false;
-      const updated = prev.map((t) => {
-        if (
-          !t.activo &&
-          Number(t.monto) === 0 &&
-          legacyTasaMap[t.id] &&
-          t.descripcion !== legacyTasaMap[t.id]
-        ) {
-          changed = true;
-          return { ...t, descripcion: legacyTasaMap[t.id] };
-        }
-        return t;
-      });
-      const faltantes = ITEMS_TASAS_REEMBOLSO_BASE.filter((base) => !existingIds.has(base.id));
-      if (faltantes.length > 0) changed = true;
-      return changed ? [...updated, ...faltantes] : prev;
+      const { items, changed } = sanitizarTasasEscribania(prev);
+      if (changed) {
+        try {
+          if (localStorage.getItem(storageKeyTasas)) {
+            localStorage.setItem(storageKeyTasas, JSON.stringify(items));
+          }
+        } catch {}
+      }
+      return changed ? items : prev;
     });
 
-    const baseServiciosById = new Map(ITEMS_SERVICIOS_HONORARIOS_BASE.map((b) => [b.id, b]));
     setServicios((prev) => {
-      const existingIds = new Set(prev.map((s) => s.id));
-      let changed = false;
-      const migrated: ItemServicioHonorario[] = [];
-
-      prev.forEach((s) => {
-        if (s.id === 'srv-catastral') {
-          if (s.activo || Number(s.precioUnitario) > 0) {
-            migrated.push(s);
-          } else {
-            changed = true;
+      const { items, changed } = sanitizarServiciosEscribania(prev);
+      if (changed) {
+        try {
+          if (localStorage.getItem(storageKeyServicios)) {
+            localStorage.setItem(storageKeyServicios, JSON.stringify(items));
           }
-          return;
-        }
-        const base = baseServiciosById.get(s.id);
-        if (base) {
-          const necesitaCategoria = !s.categoriaServicio;
-          const esInactivoEnCero = !s.activo && Number(s.precioUnitario) === 0;
-          if (esInactivoEnCero && (s.descripcion !== base.descripcion || Number(s.precioUnitario) !== base.precioUnitario || necesitaCategoria)) {
-            changed = true;
-            migrated.push({ ...base, activo: false });
-            return;
-          }
-          if (necesitaCategoria) {
-            changed = true;
-            migrated.push({ ...s, categoriaServicio: base.categoriaServicio });
-            return;
-          }
-        }
-        migrated.push(s);
-      });
-
-      const migratedIds = new Set(migrated.map((s) => s.id));
-      const faltantes = ITEMS_SERVICIOS_HONORARIOS_BASE.filter((b) => !migratedIds.has(b.id));
-      if (faltantes.length > 0) changed = true;
-
-      return changed ? [...migrated, ...faltantes] : prev;
+        } catch {}
+      }
+      return changed ? items : prev;
     });
-  }, [esAbogado]);
+  }, [esAbogado, storageKeyTasas, storageKeyServicios]);
 
   useEffect(() => {
     return () => {
@@ -1440,8 +1539,8 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       timbrado: membrete.timbradoNumero || ENCABEZADO_INICIAL.timbrado,
       fechaVencimientoValidez: membrete.timbradoVigenciaFin || ENCABEZADO_INICIAL.fechaVencimientoValidez,
     });
-    setTasas(defaultTasasBase);
-    setServicios(defaultServiciosBase);
+    setTasas(defaultTasasBase.map((t) => ({ ...t })));
+    setServicios(defaultServiciosBase.map((s) => ({ ...s })));
     setObservaciones(
       'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los importes correspondientes a Tasas Judiciales, Aranceles del RUN e Impuestos Municipales se basan en las liquidaciones oficiales vigentes (Normativa 2026) y están sujetos a variaciones tributarias.'
     );
@@ -1449,6 +1548,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       localStorage.removeItem('olga_presupuesto_encabezado');
       localStorage.removeItem(storageKeyTasas);
       localStorage.removeItem(storageKeyServicios);
+      localStorage.removeItem('olga_presupuesto_observaciones');
       localStorage.removeItem('olga_presupuesto_descuento');
     } catch {}
     setSaveToastMessage(`Listo para nuevo presupuesto correlativo: ${siguienteNumero}`);
@@ -1466,9 +1566,6 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       if (!esAbogado) {
         setDescuentoTipo('porcentaje');
         setDescuentoValor(0);
-        try {
-          localStorage.removeItem('olga_presupuesto_descuento');
-        } catch {}
       }
       setEncabezado({
         ...ENCABEZADO_INICIAL,
@@ -1477,13 +1574,22 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         timbrado: membrete.timbradoNumero || ENCABEZADO_INICIAL.timbrado,
         fechaVencimientoValidez: membrete.timbradoVigenciaFin || ENCABEZADO_INICIAL.fechaVencimientoValidez,
       });
-      setTasas(defaultTasasBase);
-      setServicios(defaultServiciosBase);
+      setTasas(defaultTasasBase.map((t) => ({ ...t })));
+      setServicios(defaultServiciosBase.map((s) => ({ ...s })));
       setObservaciones(
         esAbogado
           ? 'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los montos correspondientes a Tasas Judiciales CSJ y diligenciamientos quedan sujetos a aranceles oficiales vigentes.'
           : 'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los importes correspondientes a Tasas Judiciales, Aranceles del RUN e Impuestos Municipales se basan en las liquidaciones oficiales vigentes (Normativa 2026) y están sujetos a variaciones tributarias.'
       );
+      try {
+        localStorage.removeItem('olga_presupuesto_encabezado');
+        localStorage.removeItem(storageKeyTasas);
+        localStorage.removeItem(storageKeyServicios);
+        localStorage.removeItem('olga_presupuesto_observaciones');
+        if (!esAbogado) {
+          localStorage.removeItem('olga_presupuesto_descuento');
+        }
+      } catch {}
     }
   };
 

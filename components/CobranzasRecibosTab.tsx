@@ -54,6 +54,7 @@ import { Persona, Expediente, GlobalConfig, formatDocClean } from '../types';
 export type MonedaRecibo = 'PYG' | 'USD' | 'BRL';
 export type MedioPagoRecibo = 'Efectivo' | 'Transferencia' | 'Cheque' | 'Depósito';
 export type ModalidadPagoRecibo = '' | 'parcial' | 'total';
+export type EstadoCuentaFactura = '' | 'parcial' | 'cancelada';
 
 export interface MembreteSnapshot {
   nombre: string;
@@ -85,6 +86,9 @@ export interface ReciboOlga {
   concepto: string;
   conceptoOpciones?: string[];
   facturaCreditoNro?: string;
+  facturaCreditoTotal?: number | null;
+  acumuladoPagadoFactura?: number | null;
+  estadoCuenta?: EstadoCuentaFactura;
   modalidadPago?: ModalidadPagoRecibo;
   vinculoTipo?: 'expediente' | 'contrato' | null;
   vinculoId?: string | null;
@@ -603,6 +607,38 @@ const buildOpcionesConceptoDisplay = (recibo: ReciboOlga, presetsPerfil: string[
   return items;
 };
 
+const roundMoney = (value: number, moneda: MonedaRecibo): number => {
+  if (!Number.isFinite(value)) return 0;
+  if (moneda === 'PYG') return Math.round(value);
+  return Math.round(value * 100) / 100;
+};
+
+const esFacturaCancelada = (recibo: ReciboOlga): boolean => {
+  if (recibo.estadoCuenta === 'cancelada') return true;
+  return Boolean(
+    recibo.facturaCreditoNro &&
+      recibo.facturaCreditoTotal !== null &&
+      recibo.facturaCreditoTotal !== undefined &&
+      recibo.facturaCreditoTotal > 0 &&
+      (recibo.saldoPendiente === null || recibo.saldoPendiente === undefined || recibo.saldoPendiente <= 0)
+  );
+};
+
+const formatSaldoComprobante = (recibo: ReciboOlga): string => {
+  const moneda: MonedaRecibo = recibo.moneda || 'PYG';
+  const tieneSaldo =
+    recibo.saldoPendiente !== null &&
+    recibo.saldoPendiente !== undefined &&
+    recibo.saldoPendiente > 0;
+  if (tieneSaldo) {
+    return formatMontoConSimbolo(recibo.saldoPendiente, moneda);
+  }
+  if (esFacturaCancelada(recibo)) {
+    return `CANCELADA · ${formatMontoConSimbolo(0, moneda)}`;
+  }
+  return '—';
+};
+
 // ============================================================================
 // Generación de PDF tipo Talonario Clásico Paraguayo (jsPDF)
 // ============================================================================
@@ -920,14 +956,14 @@ const buildReciboPdf = (
   pdf.setTextColor(71, 85, 105);
   pdf.text('Saldo:', innerX, footerY);
 
-  const tieneSaldo = recibo.saldoPendiente !== null && recibo.saldoPendiente !== undefined && recibo.saldoPendiente > 0;
+  const saldoDisplay = formatSaldoComprobante(recibo);
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(9.8);
+  pdf.setFontSize(9.5);
   pdf.setTextColor(15, 23, 42);
-  pdf.text(tieneSaldo ? formatMontoConSimbolo(recibo.saldoPendiente, moneda) : '—', innerX + 14, footerY);
+  pdf.text(saldoDisplay, innerX + 14, footerY);
   pdf.setDrawColor(148, 163, 184);
   pdf.setLineWidth(0.25);
-  pdf.line(innerX + 13, footerY + 1.6, innerX + 64, footerY + 1.6);
+  pdf.line(innerX + 13, footerY + 1.6, innerX + 68, footerY + 1.6);
 
   // Derecha: Firma Autorizada sobre línea limpia
   const sigStartX = innerX + innerW - 64;
@@ -1029,7 +1065,7 @@ const printReciboDocument = (
   const letrasTexto = recibo.montoLetras || numeroAMonedaLetras(recibo.monto, moneda);
   const [lineaLetras1, lineaLetras2] = dividirEnDosRenglones(letrasTexto, 66);
   const opciones = buildOpcionesConceptoDisplay(recibo, presetsPerfil);
-  const tieneSaldo = recibo.saldoPendiente !== null && recibo.saldoPendiente !== undefined && recibo.saldoPendiente > 0;
+  const saldoDisplay = formatSaldoComprobante(recibo);
   const conceptoFull = [
     recibo.concepto || '',
     recibo.vinculoLabel
@@ -1413,7 +1449,7 @@ const printReciboDocument = (
     <div class="footer-row">
       <div class="saldo-col">
         <span class="field-lbl">Saldo:</span>
-        <span class="saldo-val">${escapeHtml(tieneSaldo ? formatMontoConSimbolo(recibo.saldoPendiente, moneda) : '—')}</span>
+        <span class="saldo-val">${escapeHtml(saldoDisplay)}</span>
       </div>
       <div class="firma-col">
         <div class="firma-line">Firma Autorizada</div>
@@ -1511,8 +1547,8 @@ const ReciboTalonarioView: React.FC<ReciboTalonarioViewProps> = ({
   const letras = recibo.montoLetras || numeroAMonedaLetras(recibo.monto, moneda);
   const [letras1, letras2] = dividirEnDosRenglones(letras, compact ? 48 : 66);
   const opciones = buildOpcionesConceptoDisplay(recibo, presetsPerfil);
-  const tieneSaldo =
-    recibo.saldoPendiente !== null && recibo.saldoPendiente !== undefined && recibo.saldoPendiente > 0;
+  const saldoDisplay = formatSaldoComprobante(recibo);
+  const canceladaBadge = esFacturaCancelada(recibo) && (!recibo.saldoPendiente || recibo.saldoPendiente <= 0);
   const conceptoFull = [
     recibo.concepto || '',
     recibo.vinculoLabel
@@ -1729,10 +1765,14 @@ const ReciboTalonarioView: React.FC<ReciboTalonarioViewProps> = ({
 
       {/* 5. Pie del comprobante: Saldo (Izquierda) + Firma Autorizada (Derecha) */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-6 pt-7">
-        <div className="flex items-baseline gap-2 sm:w-56">
+        <div className="flex items-baseline gap-2 sm:w-64">
           <span className="text-[11px] font-bold text-slate-600 whitespace-nowrap">Saldo:</span>
-          <span className="flex-1 border-b border-slate-400 pb-0.5 font-mono text-xs font-bold tabular-nums text-slate-900">
-            {tieneSaldo ? formatMontoConSimbolo(recibo.saldoPendiente, moneda) : '—'}
+          <span
+            className={`flex-1 border-b border-slate-400 pb-0.5 font-mono text-xs font-bold tabular-nums ${
+              canceladaBadge ? 'text-emerald-700' : 'text-slate-900'
+            }`}
+          >
+            {saldoDisplay}
           </span>
         </div>
 
@@ -1892,7 +1932,10 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
   const [referenciaPago, setReferenciaPago] = useState<string>('');
   const [concepto, setConcepto] = useState<string>('');
   const [conceptoOpciones, setConceptoOpciones] = useState<string[]>([]);
+  const [origenDeuda, setOrigenDeuda] = useState<'contado' | 'factura_credito'>('contado');
+  const [modoFacturaCredito, setModoFacturaCredito] = useState<'existente' | 'nueva'>('nueva');
   const [facturaCreditoNro, setFacturaCreditoNro] = useState<string>('');
+  const [facturaCreditoTotalRaw, setFacturaCreditoTotalRaw] = useState<string>('');
   const [modalidadPago, setModalidadPago] = useState<ModalidadPagoRecibo>('');
   const [vinculoSeleccionado, setVinculoSeleccionado] = useState<string>('');
 
@@ -2065,6 +2108,16 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
           concepto: String(raw.concepto || ''),
           conceptoOpciones: Array.isArray(raw.conceptoOpciones) ? raw.conceptoOpciones : [],
           facturaCreditoNro: String(raw.facturaCreditoNro || ''),
+          facturaCreditoTotal:
+            raw.facturaCreditoTotal === null || raw.facturaCreditoTotal === undefined
+              ? null
+              : Number(raw.facturaCreditoTotal),
+          acumuladoPagadoFactura:
+            raw.acumuladoPagadoFactura === null || raw.acumuladoPagadoFactura === undefined
+              ? null
+              : Number(raw.acumuladoPagadoFactura),
+          estadoCuenta:
+            raw.estadoCuenta === 'parcial' || raw.estadoCuenta === 'cancelada' ? raw.estadoCuenta : '',
           modalidadPago:
             raw.modalidadPago === 'parcial' || raw.modalidadPago === 'total' ? raw.modalidadPago : '',
           vinculoTipo: raw.vinculoTipo || null,
@@ -2180,24 +2233,231 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     [proximoNumero, fecha]
   );
 
+  // Agrupación de Facturas a Crédito a partir de recibos_olga (solo recibos no anulados)
+  const resumenFacturasPorNro = useMemo(() => {
+    interface ResumenFacturaCredito {
+      key: string;
+      facturaCreditoNro: string;
+      moneda: MonedaRecibo;
+      totalFactura: number;
+      pagadoAnterior: number;
+      saldoRestante: number;
+      cantidadPagos: number;
+      pagadorId: string | null;
+      pagadorNombre: string;
+      pagadorDocumento: string;
+      pagadorTelefono: string;
+      pagadorEmail: string;
+      pagadorDireccion: string;
+      ultimaFecha: string;
+    }
+
+    const map = new Map<string, ResumenFacturaCredito>();
+    for (const r of recibos) {
+      if (r.estado === 'anulado') continue;
+      const nro = (r.facturaCreditoNro || '').trim();
+      if (!nro) continue;
+      const key = nro.toUpperCase();
+      const mon: MonedaRecibo = r.moneda || 'PYG';
+      const totalRec = r.facturaCreditoTotal && r.facturaCreditoTotal > 0 ? Number(r.facturaCreditoTotal) : 0;
+      const montoRec = Number(r.monto || 0);
+      const saldoRec = r.saldoPendiente && r.saldoPendiente > 0 ? Number(r.saldoPendiente) : 0;
+
+      const prev = map.get(key);
+      if (!prev) {
+        const totalInicial = totalRec > 0 ? totalRec : saldoRec > 0 ? roundMoney(montoRec + saldoRec, mon) : 0;
+        map.set(key, {
+          key,
+          facturaCreditoNro: nro,
+          moneda: mon,
+          totalFactura: totalInicial,
+          pagadoAnterior: roundMoney(montoRec, mon),
+          saldoRestante: totalInicial > 0 ? Math.max(0, roundMoney(totalInicial - montoRec, mon)) : saldoRec,
+          cantidadPagos: 1,
+          pagadorId: r.pagadorId || null,
+          pagadorNombre: r.pagadorNombre || '',
+          pagadorDocumento: r.pagadorDocumento || '',
+          pagadorTelefono: r.pagadorTelefono || '',
+          pagadorEmail: r.pagadorEmail || '',
+          pagadorDireccion: r.pagadorDireccion || '',
+          ultimaFecha: r.fecha || '',
+        });
+      } else {
+        const nuevoPagado = roundMoney(prev.pagadoAnterior + montoRec, prev.moneda);
+        const nuevoTotal = Math.max(prev.totalFactura, totalRec);
+        const nuevoSaldo =
+          nuevoTotal > 0 ? Math.max(0, roundMoney(nuevoTotal - nuevoPagado, prev.moneda)) : prev.saldoRestante;
+        map.set(key, {
+          ...prev,
+          totalFactura: nuevoTotal,
+          pagadoAnterior: nuevoPagado,
+          saldoRestante: nuevoSaldo,
+          cantidadPagos: prev.cantidadPagos + 1,
+        });
+      }
+    }
+    return map;
+  }, [recibos]);
+
+  const facturasCreditoAbiertas = useMemo(() => {
+    return Array.from(resumenFacturasPorNro.values()).filter(
+      (f) => f.totalFactura > 0 && f.saldoRestante > 0
+    );
+  }, [resumenFacturasPorNro]);
+
   // Montos parseados según la moneda activa
   const montoNumerico = useMemo(() => parseMontoInput(montoRaw, moneda), [montoRaw, moneda]);
-  const saldoNumerico = useMemo(
-    () => (saldoRaw.trim() ? parseMontoInput(saldoRaw, moneda) : null),
-    [saldoRaw, moneda]
+  const facturaCreditoTotalNumerico = useMemo(
+    () => (facturaCreditoTotalRaw.trim() ? parseMontoInput(facturaCreditoTotalRaw, moneda) : 0),
+    [facturaCreditoTotalRaw, moneda]
   );
+
+  // Cálculo automático en vivo de prorrateo y saldo pendiente para Factura a Crédito
+  const calculoFacturaCredito = useMemo(() => {
+    if (origenDeuda !== 'factura_credito') return null;
+    const nroClean = facturaCreditoNro.trim();
+    const existente = nroClean ? resumenFacturasPorNro.get(nroClean.toUpperCase()) : undefined;
+    const totalFactura =
+      facturaCreditoTotalNumerico > 0 ? facturaCreditoTotalNumerico : existente?.totalFactura || 0;
+    const pagadoAnteriormente = existente ? existente.pagadoAnterior : 0;
+    const saldoAntesDeEstePago = Math.max(0, roundMoney(totalFactura - pagadoAnteriormente, moneda));
+    const pagoActual = montoNumerico;
+    const nuevoSaldo = Math.max(0, roundMoney(totalFactura - pagadoAnteriormente - pagoActual, moneda));
+    const excedeSaldo = totalFactura > 0 && pagoActual > saldoAntesDeEstePago + (moneda === 'PYG' ? 0 : 0.005);
+    const excedente = excedeSaldo ? roundMoney(pagoActual - saldoAntesDeEstePago, moneda) : 0;
+    const acumuladoPagado = roundMoney(pagadoAnteriormente + pagoActual, moneda);
+    const estadoCuenta: EstadoCuentaFactura =
+      totalFactura > 0 ? (nuevoSaldo <= 0 ? 'cancelada' : 'parcial') : '';
+
+    return {
+      nroClean,
+      existente,
+      cantidadPagosPrevios: existente?.cantidadPagos || 0,
+      totalFactura,
+      pagadoAnteriormente,
+      saldoAntesDeEstePago,
+      pagoActual,
+      nuevoSaldo,
+      excedeSaldo,
+      excedente,
+      acumuladoPagado,
+      estadoCuenta,
+    };
+  }, [
+    origenDeuda,
+    facturaCreditoNro,
+    facturaCreditoTotalNumerico,
+    resumenFacturasPorNro,
+    montoNumerico,
+    moneda,
+  ]);
+
+  const saldoNumerico = useMemo(() => {
+    if (origenDeuda === 'factura_credito' && calculoFacturaCredito && calculoFacturaCredito.totalFactura > 0) {
+      return calculoFacturaCredito.nuevoSaldo;
+    }
+    return saldoRaw.trim() ? parseMontoInput(saldoRaw, moneda) : null;
+  }, [origenDeuda, calculoFacturaCredito, saldoRaw, moneda]);
+
+  const modalidadPagoEfectiva: ModalidadPagoRecibo = useMemo(() => {
+    if (modalidadPago) return modalidadPago;
+    if (
+      origenDeuda === 'factura_credito' &&
+      calculoFacturaCredito &&
+      calculoFacturaCredito.totalFactura > 0 &&
+      montoNumerico > 0
+    ) {
+      return calculoFacturaCredito.nuevoSaldo <= 0 ? 'total' : 'parcial';
+    }
+    return '';
+  }, [modalidadPago, origenDeuda, calculoFacturaCredito, montoNumerico]);
 
   // Cambio de moneda con reformateo automático de importes y letras
   const handleCambiarMoneda = (nuevaMoneda: MonedaRecibo) => {
     if (nuevaMoneda === moneda) return;
     const montoActual = parseMontoInput(montoRaw, moneda);
     const saldoActual = saldoRaw.trim() ? parseMontoInput(saldoRaw, moneda) : 0;
+    const totalFacturaActual = facturaCreditoTotalRaw.trim()
+      ? parseMontoInput(facturaCreditoTotalRaw, moneda)
+      : 0;
 
     setMoneda(nuevaMoneda);
     setMontoRaw(montoActual > 0 ? formatMonto(montoActual, nuevaMoneda) : '');
     setSaldoRaw(saldoActual > 0 ? formatMonto(saldoActual, nuevaMoneda) : '');
+    setFacturaCreditoTotalRaw(totalFacturaActual > 0 ? formatMonto(totalFacturaActual, nuevaMoneda) : '');
     setMontoLetrasManual(false);
     setMontoLetras(montoActual > 0 ? numeroAMonedaLetras(montoActual, nuevaMoneda) : '');
+  };
+
+  const handleSeleccionarOrigenDeuda = (nuevoOrigen: 'contado' | 'factura_credito') => {
+    setOrigenDeuda(nuevoOrigen);
+    if (nuevoOrigen === 'factura_credito') {
+      setModoFacturaCredito(facturasCreditoAbiertas.length > 0 ? 'existente' : 'nueva');
+      setConceptoOpciones((prev) =>
+        prev.includes('Factura a Crédito') ? prev : [...prev, 'Factura a Crédito']
+      );
+    } else {
+      setFacturaCreditoNro('');
+      setFacturaCreditoTotalRaw('');
+      setConceptoOpciones((prev) => prev.filter((item) => item !== 'Factura a Crédito'));
+    }
+  };
+
+  const handleSeleccionarFacturaAbierta = (keySeleccionada: string) => {
+    if (!keySeleccionada) {
+      setFacturaCreditoNro('');
+      setFacturaCreditoTotalRaw('');
+      return;
+    }
+    const found = resumenFacturasPorNro.get(keySeleccionada);
+    if (!found) return;
+
+    if (found.moneda !== moneda) {
+      const montoActual = parseMontoInput(montoRaw, moneda);
+      setMoneda(found.moneda);
+      setMontoRaw(montoActual > 0 ? formatMonto(montoActual, found.moneda) : '');
+      setMontoLetrasManual(false);
+      setMontoLetras(montoActual > 0 ? numeroAMonedaLetras(montoActual, found.moneda) : '');
+    }
+
+    setFacturaCreditoNro(found.facturaCreditoNro);
+    setFacturaCreditoTotalRaw(formatMonto(found.totalFactura, found.moneda));
+    setConceptoOpciones((prev) =>
+      prev.includes('Factura a Crédito') ? prev : [...prev, 'Factura a Crédito']
+    );
+
+    if (!pagadorNombre.trim() && found.pagadorNombre) {
+      setPagadorId(found.pagadorId);
+      setPagadorNombre(found.pagadorNombre);
+      setPagadorDocumento(found.pagadorDocumento);
+      setPagadorTelefono(found.pagadorTelefono);
+      setPagadorEmail(found.pagadorEmail);
+      setPagadorDireccion(found.pagadorDireccion);
+    }
+  };
+
+  const handleFacturaTotalChange = (value: string) => {
+    if (moneda === 'PYG') {
+      const num = parseMontoInput(value, 'PYG');
+      setFacturaCreditoTotalRaw(num > 0 ? formatMonto(num, 'PYG') : '');
+      return;
+    }
+    setFacturaCreditoTotalRaw(value.replace(/[^\d.,]/g, ''));
+  };
+
+  const handleFacturaTotalBlur = () => {
+    if (moneda !== 'PYG' && facturaCreditoTotalRaw.trim()) {
+      const num = parseMontoInput(facturaCreditoTotalRaw, moneda);
+      setFacturaCreditoTotalRaw(num > 0 ? formatMonto(num, moneda) : '');
+    }
+  };
+
+  const handleCobrarSaldoRestante = () => {
+    if (!calculoFacturaCredito || calculoFacturaCredito.saldoAntesDeEstePago <= 0) return;
+    const restante = calculoFacturaCredito.saldoAntesDeEstePago;
+    setMontoRaw(formatMonto(restante, moneda));
+    setMontoLetrasManual(false);
+    setMontoLetras(numeroAMonedaLetras(restante, moneda));
   };
 
   const handleMontoChange = (value: string) => {
@@ -2512,6 +2772,16 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     const letrasFinal =
       montoLetras.trim() ||
       (montoNumerico > 0 ? numeroAMonedaLetras(montoNumerico, moneda) : numeroAMonedaLetras(0, moneda));
+    const conceptoAutoPreview =
+      concepto.trim() ||
+      (origenDeuda === 'factura_credito' && facturaCreditoNro.trim()
+        ? `${
+            calculoFacturaCredito?.estadoCuenta === 'cancelada'
+              ? 'Cancelación'
+              : 'Pago parcial'
+          } Factura a Crédito Nº ${facturaCreditoNro.trim()}`
+        : '');
+
     return {
       id: 'preview',
       numero: proximoNumero,
@@ -2529,10 +2799,22 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
       saldoPendiente: saldoNumerico,
       medioPago,
       referenciaPago: referenciaPago.trim(),
-      concepto: concepto.trim() || '',
+      concepto: conceptoAutoPreview,
       conceptoOpciones,
       facturaCreditoNro: facturaCreditoNro.trim(),
-      modalidadPago,
+      facturaCreditoTotal:
+        origenDeuda === 'factura_credito' && calculoFacturaCredito && calculoFacturaCredito.totalFactura > 0
+          ? calculoFacturaCredito.totalFactura
+          : null,
+      acumuladoPagadoFactura:
+        origenDeuda === 'factura_credito' && calculoFacturaCredito && calculoFacturaCredito.totalFactura > 0
+          ? calculoFacturaCredito.acumuladoPagado
+          : null,
+      estadoCuenta:
+        origenDeuda === 'factura_credito' && calculoFacturaCredito
+          ? calculoFacturaCredito.estadoCuenta
+          : '',
+      modalidadPago: modalidadPagoEfectiva,
       vinculoTipo: vinculoActual?.tipo || null,
       vinculoId: vinculoActual?.id || null,
       vinculoLabel: vinculoActual?.label || null,
@@ -2564,8 +2846,10 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     referenciaPago,
     concepto,
     conceptoOpciones,
+    origenDeuda,
     facturaCreditoNro,
-    modalidadPago,
+    calculoFacturaCredito,
+    modalidadPagoEfectiva,
     vinculoActual,
     incluirMembrete,
     membreteWorkspace,
@@ -2590,7 +2874,10 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     setReferenciaPago('');
     setConcepto('');
     setConceptoOpciones([]);
+    setOrigenDeuda('contado');
+    setModoFacturaCredito('nueva');
     setFacturaCreditoNro('');
+    setFacturaCreditoTotalRaw('');
     setModalidadPago('');
     setVinculoSeleccionado('');
     setRucFeedback(null);
@@ -2621,7 +2908,26 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
       });
       return;
     }
-    if (!concepto.trim() && conceptoOpciones.length === 0 && !modalidadPago && !facturaCreditoNro.trim()) {
+
+    const esFacturaCredito = origenDeuda === 'factura_credito';
+    if (esFacturaCredito) {
+      if (!facturaCreditoNro.trim()) {
+        setFormFeedback({
+          tipo: 'error',
+          texto: 'Ingresá o seleccioná el N° de Factura a Crédito para vincular este cobro.',
+        });
+        return;
+      }
+      if (!calculoFacturaCredito || calculoFacturaCredito.totalFactura <= 0) {
+        setFormFeedback({
+          tipo: 'error',
+          texto: 'Ingresá el Monto Total de la Factura a Crédito para calcular el saldo automáticamente.',
+        });
+        return;
+      }
+    }
+
+    if (!concepto.trim() && conceptoOpciones.length === 0 && !modalidadPagoEfectiva && !facturaCreditoNro.trim()) {
       setFormFeedback({
         tipo: 'error',
         texto: 'Indicá el concepto del cobro o marcá al menos una opción de concepto.',
@@ -2645,15 +2951,46 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
       const creatorRole = isOperador ? 'operador' : String(effectiveProfile?.role || effectiveProfile?.rol || 'titular');
       const letrasFinal = montoLetras.trim() || numeroAMonedaLetras(montoNumerico, moneda);
 
+      const nroFacturaFinal = facturaCreditoNro.trim();
+      const totalFacturaFinal =
+        esFacturaCredito && calculoFacturaCredito ? calculoFacturaCredito.totalFactura : null;
+      const acumuladoPagadoFinal =
+        esFacturaCredito && calculoFacturaCredito ? calculoFacturaCredito.acumuladoPagado : null;
+      const estadoCuentaFinal: EstadoCuentaFactura =
+        esFacturaCredito && calculoFacturaCredito ? calculoFacturaCredito.estadoCuenta : '';
+      const saldoPendienteFinal =
+        esFacturaCredito && calculoFacturaCredito
+          ? calculoFacturaCredito.nuevoSaldo
+          : saldoNumerico !== null && saldoNumerico > 0
+            ? saldoNumerico
+            : null;
+      const opcionesFinales =
+        esFacturaCredito && !conceptoOpciones.includes('Factura a Crédito')
+          ? [...conceptoOpciones, 'Factura a Crédito']
+          : conceptoOpciones;
+
       const conceptoFinal =
         concepto.trim() ||
-        [
-          ...conceptoOpciones,
-          facturaCreditoNro.trim() ? `Factura a Crédito Nº ${facturaCreditoNro.trim()}` : '',
-          modalidadPago === 'parcial' ? 'Pago Parcial' : modalidadPago === 'total' ? 'Pago Total' : '',
-        ]
-          .filter(Boolean)
-          .join(' · ');
+        (esFacturaCredito && nroFacturaFinal
+          ? [
+              ...opcionesFinales.filter((o) => o !== 'Factura a Crédito'),
+              `${
+                estadoCuentaFinal === 'cancelada' ? 'Cancelación' : 'Pago parcial'
+              } Factura a Crédito Nº ${nroFacturaFinal}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : [
+              ...opcionesFinales,
+              nroFacturaFinal ? `Factura a Crédito Nº ${nroFacturaFinal}` : '',
+              modalidadPagoEfectiva === 'parcial'
+                ? 'Pago Parcial'
+                : modalidadPagoEfectiva === 'total'
+                  ? 'Pago Total'
+                  : '',
+            ]
+              .filter(Boolean)
+              .join(' · '));
 
       const payloadFirestore = {
         numero: numeroAsignado,
@@ -2668,13 +3005,16 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
         pagadorDireccion: pagadorDireccion.trim(),
         monto: montoNumerico,
         montoLetras: letrasFinal,
-        saldoPendiente: saldoNumerico !== null && saldoNumerico > 0 ? saldoNumerico : null,
+        saldoPendiente: saldoPendienteFinal,
         medioPago,
         referenciaPago: referenciaPago.trim(),
         concepto: conceptoFinal,
-        conceptoOpciones,
-        facturaCreditoNro: facturaCreditoNro.trim(),
-        modalidadPago,
+        conceptoOpciones: opcionesFinales,
+        facturaCreditoNro: nroFacturaFinal,
+        facturaCreditoTotal: totalFacturaFinal,
+        acumuladoPagadoFactura: acumuladoPagadoFinal,
+        estadoCuenta: estadoCuentaFinal,
+        modalidadPago: modalidadPagoEfectiva,
         vinculoTipo: vinculoActual?.tipo || null,
         vinculoId: vinculoActual?.id || null,
         vinculoLabel: vinculoActual?.label || null,
@@ -2722,7 +3062,10 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
       setReferenciaPago('');
       setConcepto('');
       setConceptoOpciones([]);
+      setOrigenDeuda('contado');
+      setModoFacturaCredito('nueva');
       setFacturaCreditoNro('');
+      setFacturaCreditoTotalRaw('');
       setModalidadPago('');
       setVinculoSeleccionado('');
       setRucFeedback(null);
@@ -2823,7 +3166,9 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     const saldoTxt =
       recibo.saldoPendiente && recibo.saldoPendiente > 0
         ? `\n• Saldo pendiente: ${formatMontoConSimbolo(recibo.saldoPendiente, mon)}`
-        : '';
+        : esFacturaCancelada(recibo)
+          ? `\n• Estado de cuenta: CANCELADA (${formatMontoConSimbolo(0, mon)})`
+          : '';
     const mensaje = [
       `Hola ${recibo.pagadorNombre},`,
       `Te enviamos tu *Recibo de Dinero Nº ${recibo.numeroFormateado}* emitido por *${recibo.membreteSnapshot?.nombre || membreteWorkspace.nombre}*.`,
@@ -2864,13 +3209,25 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
         if (String(r.fecha || '').startsWith(mesActual)) {
           mesPorMoneda[m] += Number(r.monto || 0);
         }
-        if (r.saldoPendiente && r.saldoPendiente > 0) {
+        // Para recibos sin factura a crédito vinculada, sumar su saldo directo
+        const tieneFacturaAgrupada = Boolean(
+          r.facturaCreditoNro?.trim() && resumenFacturasPorNro.has(r.facturaCreditoNro.trim().toUpperCase())
+        );
+        if (!tieneFacturaAgrupada && r.saldoPendiente && r.saldoPendiente > 0) {
           saldoPorMoneda[m] += Number(r.saldoPendiente);
         }
       }
     }
+
+    // Para facturas a crédito agrupadas, sumar una sola vez el saldo real vigente de cada factura
+    for (const fact of resumenFacturasPorNro.values()) {
+      if (fact.saldoRestante > 0) {
+        saldoPorMoneda[fact.moneda] += fact.saldoRestante;
+      }
+    }
+
     return { mesPorMoneda, totalPorMoneda, saldoPorMoneda, emitidosCount };
-  }, [recibos]);
+  }, [recibos, resumenFacturasPorNro]);
 
   const formatSubMonedas = (map: Record<MonedaRecibo, number>) => {
     const extras: string[] = [];
@@ -3256,6 +3613,217 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
               </div>
             </div>
 
+            {/* Bloque opcional: Origen de deuda (Contado vs Factura a Crédito con prorrateo automático) */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0F17]/80 p-3.5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    Origen de deuda / Cuenta por cobrar (opcional)
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Controlá pagos parciales y saldo automático sobre una Factura a Crédito.
+                  </p>
+                </div>
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSeleccionarOrigenDeuda('contado')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      origenDeuda === 'contado'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Pago al contado
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSeleccionarOrigenDeuda('factura_credito')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      origenDeuda === 'factura_credito'
+                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Factura a Crédito
+                  </button>
+                </div>
+              </div>
+
+              {origenDeuda === 'factura_credito' && (
+                <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                  {facturasCreditoAbiertas.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setModoFacturaCredito('existente')}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          modoFacturaCredito === 'existente'
+                            ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                            : 'bg-white dark:bg-[#121824] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        Factura abierta ({facturasCreditoAbiertas.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModoFacturaCredito('nueva');
+                          setFacturaCreditoNro('');
+                          setFacturaCreditoTotalRaw('');
+                        }}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          modoFacturaCredito === 'nueva'
+                            ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                            : 'bg-white dark:bg-[#121824] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        + Nueva factura a crédito
+                      </button>
+                    </div>
+                  )}
+
+                  {modoFacturaCredito === 'existente' && facturasCreditoAbiertas.length > 0 ? (
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                        Seleccionar Factura a Crédito con saldo pendiente
+                      </label>
+                      <select
+                        value={facturaCreditoNro ? facturaCreditoNro.trim().toUpperCase() : ''}
+                        onChange={(e) => handleSeleccionarFacturaAbierta(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121824] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                      >
+                        <option value="">Elegí una factura abierta...</option>
+                        {facturasCreditoAbiertas.map((fact) => (
+                          <option key={fact.key} value={fact.key}>
+                            Factura Nº {fact.facturaCreditoNro} · {fact.pagadorNombre || 'Sin pagador'} · Total:{' '}
+                            {formatMontoConSimbolo(fact.totalFactura, fact.moneda)} · Saldo:{' '}
+                            {formatMontoConSimbolo(fact.saldoRestante, fact.moneda)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className="sm:col-span-6">
+                        <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                          Nº de Factura a Crédito *
+                        </label>
+                        <input
+                          type="text"
+                          value={facturaCreditoNro}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setFacturaCreditoNro(val);
+                            const match = resumenFacturasPorNro.get(val.trim().toUpperCase());
+                            if (match && match.totalFactura > 0 && !facturaCreditoTotalRaw.trim()) {
+                              setFacturaCreditoTotalRaw(formatMonto(match.totalFactura, moneda));
+                            }
+                          }}
+                          placeholder="Ej: 001-001-123456789"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121824] text-xs font-mono text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                        />
+                      </div>
+                      <div className="sm:col-span-6">
+                        <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                          Monto Total de la Factura ({monedaMetaActiva.simbolo}) *
+                        </label>
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 font-mono">
+                            {monedaMetaActiva.simbolo}
+                          </span>
+                          <input
+                            type="text"
+                            inputMode={moneda === 'PYG' ? 'numeric' : 'decimal'}
+                            value={facturaCreditoTotalRaw}
+                            onChange={(e) => handleFacturaTotalChange(e.target.value)}
+                            onBlur={handleFacturaTotalBlur}
+                            placeholder={monedaMetaActiva.placeholder}
+                            className="w-full pl-11 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121824] text-xs font-bold font-mono tabular-nums text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Resumen en vivo del prorrateo y estado de cuenta */}
+                  {calculoFacturaCredito && calculoFacturaCredito.totalFactura > 0 && (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#121824] p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                          Prorrateo automático · Factura Nº {calculoFacturaCredito.nroClean || '—'}
+                        </span>
+                        {calculoFacturaCredito.saldoAntesDeEstePago > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleCobrarSaldoRestante}
+                            className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 underline hover:text-slate-950 dark:hover:text-white cursor-pointer"
+                          >
+                            Cobrar saldo restante ({formatMontoConSimbolo(calculoFacturaCredito.saldoAntesDeEstePago, moneda)})
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                        <div className="rounded-lg bg-slate-50 dark:bg-[#0B0F17] px-2.5 py-2 border border-slate-100 dark:border-slate-800">
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">Total factura</p>
+                          <p className="font-mono font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                            {formatMontoConSimbolo(calculoFacturaCredito.totalFactura, moneda)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 dark:bg-[#0B0F17] px-2.5 py-2 border border-slate-100 dark:border-slate-800">
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Pagado antes{calculoFacturaCredito.cantidadPagosPrevios > 0 ? ` (${calculoFacturaCredito.cantidadPagosPrevios})` : ''}
+                          </p>
+                          <p className="font-mono font-bold tabular-nums text-slate-700 dark:text-slate-200 mt-0.5">
+                            {formatMontoConSimbolo(calculoFacturaCredito.pagadoAnteriormente, moneda)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 dark:bg-[#0B0F17] px-2.5 py-2 border border-slate-100 dark:border-slate-800">
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">Pago actual</p>
+                          <p className="font-mono font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                            {formatMontoConSimbolo(calculoFacturaCredito.pagoActual, moneda)}
+                          </p>
+                        </div>
+                        <div
+                          className={`rounded-lg px-2.5 py-2 border ${
+                            calculoFacturaCredito.nuevoSaldo <= 0 && calculoFacturaCredito.pagoActual > 0
+                              ? 'bg-emerald-50/80 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30'
+                              : 'bg-amber-50/70 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30'
+                          }`}
+                        >
+                          <p className="text-[10px] text-slate-600 dark:text-slate-300">Nuevo saldo</p>
+                          <p
+                            className={`font-mono font-bold tabular-nums mt-0.5 ${
+                              calculoFacturaCredito.nuevoSaldo <= 0 && calculoFacturaCredito.pagoActual > 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-800 dark:text-amber-300'
+                            }`}
+                          >
+                            {calculoFacturaCredito.nuevoSaldo <= 0 && calculoFacturaCredito.pagoActual > 0
+                              ? 'CANCELADA'
+                              : formatMontoConSimbolo(calculoFacturaCredito.nuevoSaldo, moneda)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {calculoFacturaCredito.excedeSaldo && (
+                        <div className="p-2.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 flex items-start gap-2 text-[11px] text-amber-800 dark:text-amber-300">
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>
+                            El pago ingresado ({formatMontoConSimbolo(calculoFacturaCredito.pagoActual, moneda)}) supera
+                            el saldo restante de la factura (
+                            {formatMontoConSimbolo(calculoFacturaCredito.saldoAntesDeEstePago, moneda)}) por{' '}
+                            <strong>{formatMontoConSimbolo(calculoFacturaCredito.excedente, moneda)}</strong>.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
               <div className="sm:col-span-7">
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
@@ -3280,21 +3848,34 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
 
               <div className="sm:col-span-5">
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  Saldo pendiente (opcional)
+                  {origenDeuda === 'factura_credito' && calculoFacturaCredito && calculoFacturaCredito.totalFactura > 0
+                    ? 'Saldo pendiente (automático)'
+                    : 'Saldo pendiente (opcional)'}
                 </label>
                 <div className="relative">
                   <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 font-mono">
                     {monedaMetaActiva.simbolo}
                   </span>
-                  <input
-                    type="text"
-                    inputMode={moneda === 'PYG' ? 'numeric' : 'decimal'}
-                    value={saldoRaw}
-                    onChange={(e) => handleSaldoChange(e.target.value)}
-                    onBlur={handleSaldoBlur}
-                    placeholder={moneda === 'PYG' ? '0' : '0,00'}
-                    className="w-full pl-11 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0F17] text-sm font-mono tabular-nums text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
-                  />
+                  {origenDeuda === 'factura_credito' &&
+                  calculoFacturaCredito &&
+                  calculoFacturaCredito.totalFactura > 0 ? (
+                    <input
+                      type="text"
+                      readOnly
+                      value={formatMonto(calculoFacturaCredito.nuevoSaldo, moneda)}
+                      className="w-full pl-11 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 text-sm font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:outline-none cursor-default"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      inputMode={moneda === 'PYG' ? 'numeric' : 'decimal'}
+                      value={saldoRaw}
+                      onChange={(e) => handleSaldoChange(e.target.value)}
+                      onBlur={handleSaldoBlur}
+                      placeholder={moneda === 'PYG' ? '0' : '0,00'}
+                      className="w-full pl-11 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0F17] text-sm font-mono tabular-nums text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -3416,13 +3997,13 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                 type="button"
                 onClick={() => setModalidadPago((prev) => (prev === 'parcial' ? '' : 'parcial'))}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                  modalidadPago === 'parcial'
+                  modalidadPagoEfectiva === 'parcial'
                     ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
                     : 'bg-white dark:bg-[#0B0F17] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                 }`}
               >
                 <span className="font-mono text-[10px] font-bold">
-                  {modalidadPago === 'parcial' ? '[✓]' : '[ ]'}
+                  {modalidadPagoEfectiva === 'parcial' ? '[✓]' : '[ ]'}
                 </span>
                 <span>Pago Parcial</span>
               </button>
@@ -3431,19 +4012,19 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                 type="button"
                 onClick={() => setModalidadPago((prev) => (prev === 'total' ? '' : 'total'))}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                  modalidadPago === 'total'
+                  modalidadPagoEfectiva === 'total'
                     ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
                     : 'bg-white dark:bg-[#0B0F17] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                 }`}
               >
                 <span className="font-mono text-[10px] font-bold">
-                  {modalidadPago === 'total' ? '[✓]' : '[ ]'}
+                  {modalidadPagoEfectiva === 'total' ? '[✓]' : '[ ]'}
                 </span>
                 <span>Pago Total</span>
               </button>
             </div>
 
-            {conceptoOpciones.includes('Factura a Crédito') && (
+            {conceptoOpciones.includes('Factura a Crédito') && origenDeuda !== 'factura_credito' && (
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Número(s) de Factura a Crédito
@@ -3707,7 +4288,7 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                           {r.numeroFormateado}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                          {r.fecha} · {MONEDAS_CONFIG[mon].etiquetaCorta}
+                          {r.fecha}
                         </p>
                       </td>
                       <td className="py-3 px-4 align-top max-w-[230px]">
@@ -3720,6 +4301,14 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                       </td>
                       <td className="py-3 px-4 align-top max-w-[280px]">
                         <p className="text-slate-800 dark:text-slate-200 line-clamp-2">{r.concepto}</p>
+                        {r.facturaCreditoNro && (
+                          <p className="text-[11px] font-medium text-slate-700 dark:text-slate-300 mt-0.5 truncate">
+                            Factura Nº {r.facturaCreditoNro}
+                            {r.facturaCreditoTotal && r.facturaCreditoTotal > 0
+                              ? ` · Total: ${formatMontoConSimbolo(r.facturaCreditoTotal, mon)}`
+                              : ''}
+                          </p>
+                        )}
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                           {r.medioPago}
                           {r.referenciaPago ? ` · ${r.referenciaPago}` : ''}
@@ -3736,10 +4325,18 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                         >
                           {formatMontoConSimbolo(r.monto, mon)}
                         </p>
-                        {r.saldoPendiente !== null && r.saldoPendiente > 0 && !isAnulado && (
-                          <p className="text-[11px] font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-0.5">
-                            Saldo: {formatMontoConSimbolo(r.saldoPendiente, mon)}
+                        {!isAnulado && esFacturaCancelada(r) && (!r.saldoPendiente || r.saldoPendiente <= 0) ? (
+                          <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                            Cancelada
                           </p>
+                        ) : (
+                          r.saldoPendiente !== null &&
+                          r.saldoPendiente > 0 &&
+                          !isAnulado && (
+                            <p className="text-[11px] font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-0.5">
+                              Saldo: {formatMontoConSimbolo(r.saldoPendiente, mon)}
+                            </p>
+                          )
                         )}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap align-top">
