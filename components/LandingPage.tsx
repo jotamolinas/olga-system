@@ -1,16 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
-  FileText, Search, ShieldCheck, ChevronDown, Check, Scale,
+  FileText, ShieldCheck, ChevronDown, Check, Scale,
   ArrowRight, Users, MessageSquare, Building2, Car, Briefcase,
-  Bot, Target, Stamp, Calculator, Sparkles, Printer,
+  Bot, Target, Stamp, Calculator, Sparkles,
   HelpCircle, ChevronRight, BookOpen, AlertCircle, CheckCircle2,
-  Smartphone, FolderKanban, Star
+  Smartphone, FolderKanban, Star, Lock, Server, Database
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth } from '../services/auth';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { Testimonials } from './Testimonials';
+import { GobernanzaSection } from './GobernanzaSection';
 import { RECURSOS_ARTICLES } from '../data/recursosData';
 import { SocialShareBar } from './SocialShareBar';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -35,6 +36,7 @@ type RubroId = 'escribanos' | 'abogados' | 'playas' | 'inmobiliarias' | 'contado
 interface RubroSolution {
   id: RubroId;
   tabLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
   title: string;
   dolor: string;
   solucion: string;
@@ -44,119 +46,124 @@ interface RubroSolution {
 const RUBRO_SOLUTIONS: RubroSolution[] = [
   {
     id: 'escribanos',
-    tabLabel: '⚖️ Escribanos',
-    title: 'Escribanías y Registros Notariales',
+    tabLabel: 'Escribanos',
+    icon: Scale,
+    title: 'Escribanías y Registros Notariales en Paraguay',
     dolor:
-      'Perder tiempo calibrando hojas de seguridad CSJ, rehacer pagarés o armar escrituras y presupuestos desde cero.',
+      'Desperdiciar fojas de seguridad CSJ por desfasajes de margen, cargar manualmente pagarés o armar escrituras de Constitución de S.A. y presupuestos desde cero.',
     solucion:
-      'Impresión milimétrica calibrada para papel oficial (Certificación de Firmas, Concuerda, Legalización), Pagaré Fácil en 3 pasos, Constitución de S.A. con datos DNIT y presupuestos instantáneos con membrete propio.',
+      'Impresión Calibrada en Papel Oficial Notarial (Protocolo, Certificación de Firmas, Concuerda y Legalización), Pagaré Fácil con extracción asistida en 3 pasos, Constitución de S.A. con autocompletado de socios DNIT, facturación SIFEN v150 y presupuestos Ley 879/81.',
     highlights: [
-      'Márgenes exactos 216 × 330 mm para fojas de seguridad CSJ sin desperdicio.',
+      'Calibración milimétrica persistente (216 × 330 mm) por plantilla y exportación limpia A4.',
       'Cálculo automático de honorarios y tasas bajo Arancel Oficial Ley 879/81.',
-      'Actas, estatutos de S.A. y pagarés a la orden listos en minutos.',
-    ],
-  },
-  {
-    id: 'abogados',
-    tabLabel: '🏛️ Abogados Litigantes',
-    title: 'Abogados y Estudios Jurídicos',
-    dolor:
-      'Olvidar plazos cortos del CPC, revisar Judisoft manualmente sin seguimiento y redactar escritos desde cero.',
-    solucion:
-      'Análisis de cédulas y providencias con IA, control de plazos procesales, memoria acumulada del expediente (diferenciando parte adversa y propia) y Secretaría Privada por WhatsApp con avisos diarios, urgentes del día y enlaces directos a cada causa.',
-    highlights: [
-      'Lectura de PDFs y fotos de cédulas con cómputo de plazos según el CPC Paraguay.',
-      'Memoria continua del caso para redactar escritos coherentes sin repetir datos.',
-      'Parte diario por WhatsApp con lo urgente del día y acceso directo a la causa.',
-    ],
-  },
-  {
-    id: 'playas',
-    tabLabel: '🚗 Playas de Vehículos',
-    title: 'Playas de Vehículos y Concesionarias',
-    dolor:
-      'Errores de tipeo en pagarés, demoras al cerrar ventas financiadas y desorden en los vencimientos de cuotas.',
-    solucion:
-      'Emisión rápida y segura de pagarés a la orden en segundos, contratos claros y control ordenado de clientes y documentos listos para firmar.',
-    highlights: [
-      'Pagarés a la orden con montos en guaraníes en letras y sin protesto.',
-      'Fichero ordenado de compradores y codeudores por C.I. o RUC.',
-      'Contratos privados de compraventa listos para imprimir al cerrar la venta.',
-    ],
-  },
-  {
-    id: 'inmobiliarias',
-    tabLabel: '🏢 Inmobiliarias',
-    title: 'Inmobiliarias y Loteadoras',
-    dolor:
-      'Redacción lenta de contratos de alquiler o compraventa y papeleo disperso entre clientes y escribanías.',
-    solucion:
-      'Generación ágil de contratos, pagarés y presupuestos, con expediente digital ordenado por cliente para cerrar operaciones más rápido.',
-    highlights: [
-      'Contratos de alquiler, reserva y compraventa listos para personalizar.',
-      'Respaldo de cuotas con pagarés ejecutivos y vencimientos claros.',
-      'Carpeta digital por cliente y operación sin papeles perdidos.',
-    ],
+      'Estatutos, actas de Constitución de S.A. y pagarés a la orden bajo validación humana.'
+    ]
   },
   {
     id: 'contadores',
-    tabLabel: '📊 Contadores y Estudios',
-    title: 'Contadores y Estudios Contables',
+    tabLabel: 'Contadores y Estudios',
+    icon: Calculator,
+    title: 'Contadores, Estudios Contables y Pymes',
     dolor:
-      'Carga repetitiva de datos de socios, consultas manuales de RUC y seguimiento desordenado de trámites societarios.',
+      'Carga repetitiva de socios en trámites societarios, consultas manuales de RUC y controles fragmentados para facturación electrónica SIFEN.',
     solucion:
-      'Autocompletado con consulta de RUC/DNIT, generación ágil de estatutos y actas para Constitución de S.A., y gestión centralizada de documentos y presupuestos de clientes.',
+      'Consulta de RUC y dígito verificador bajo demanda, autocompletado de socios para Constitución de S.A. (estatutos y actas + DNIT), preparación ordenada para SIFEN v150 y trazabilidad clara de clientes y cobranzas.',
     highlights: [
-      'Validación de RUC y dígito verificador conectada al fichero de socios.',
-      'Estatutos sociales y actas de constitución generados en minutos.',
-      'Presupuestos profesionales y seguimiento de trámites en un solo lugar.',
-    ],
+      'Validación de RUC/DV conectada al directorio de clientes y socios.',
+      'Soporte a facturación electrónica SIFEN v150 con certificados .p12 aislados.',
+      'Presupuestos, recibos y documentación societaria centralizados en la nube.'
+    ]
   },
+  {
+    id: 'abogados',
+    tabLabel: 'Abogados Litigantes',
+    icon: Briefcase,
+    title: 'Abogados y Estudios Jurídicos',
+    dolor:
+      'Riesgo de vencimiento en plazos cortos del CPC, control manual de causas y redacción reiterativa de escritos procesales.',
+    solucion:
+      'Gestión de Escritos y expedientes con memoria acumulada de la causa, análisis asistido de cédulas y providencias, cómputo de plazos CPC Paraguay y Secretaría Privada por WhatsApp con avisos diarios.',
+    highlights: [
+      'Lectura asistida de PDFs y cédulas con cálculo de plazos procesales del CPC.',
+      'Memoria estructurada por expediente separando parte actora y demandada.',
+      'Confirmación humana obligatoria antes de cerrar o presentar cualquier escrito.'
+    ]
+  },
+  {
+    id: 'inmobiliarias',
+    tabLabel: 'Inmobiliarias',
+    icon: Building2,
+    title: 'Inmobiliarias, Loteadoras y Desarrolladoras',
+    dolor:
+      'Demoras al emitir contratos de compraventa o alquiler y falta de control centralizado de cuotas, vencimientos y pagarés ejecutivos.',
+    solucion:
+      'Pagaré Fácil en 3 pasos para respaldar financiación de lotes e inmuebles, Gestión de Escritos y contratos listos para firmar, cobranzas con saldo prorrateado y carpeta digital por cliente.',
+    highlights: [
+      'Contratos de reserva, alquiler y compraventa con datos reutilizables.',
+      'Pagarés a la orden con montos en letras en guaraníes y control de cuotas.',
+      'Historial ordenado por operación, cliente y comprobante emitido.'
+    ]
+  },
+  {
+    id: 'playas',
+    tabLabel: 'Playas de Vehículos',
+    icon: Car,
+    title: 'Playas de Vehículos y Concesionarias',
+    dolor:
+      'Errores de tipeo en pagarés financiados, lentitud al entregar documentación en salón de ventas y desorden en cuentas por cobrar.',
+    solucion:
+      'Emisión de pagarés ejecutivos en 3 pasos sin discrepancias numéricas, contratos privados de compraventa vehicular, directorio verificado por C.I./RUC y control de recibos parciales.',
+    highlights: [
+      'Pagarés a la orden con cláusula sin protesto y vencimientos automáticos.',
+      'Fichero unificado de compradores y codeudores con validación de RUC/C.I.',
+      'Cierre rápido de ventas financiadas con trazabilidad de pagos.'
+    ]
+  }
 ];
 
 const SIX_PILLARS = [
   {
     num: '01',
     icon: FileText,
-    title: 'Pagaré Fácil en 3 pasos',
+    title: 'Pagaré Fácil (3 pasos)',
     description:
-      'Carga rápida, validación de C.I./RUC y generación de pagarés a la orden listos para imprimir sin errores de montos ni fechas.',
+      'Extracción asistida por IA, validación de C.I./RUC, cálculo automático en letras y control de cuotas para emitir títulos ejecutivos sin errores en Paraguay.'
   },
   {
     num: '02',
-    icon: Stamp,
-    title: 'Impresión Milimétrica CSJ',
+    icon: Building2,
+    title: 'Constitución de S.A. + DNIT',
     description:
-      'Calibración exacta para hojas de seguridad notariales (Certificación de Firmas, Concuerda y Legalización) con cero desperdicio.',
+      'Autocompletado de socios con consulta de RUC, generación estructurada de estatutos sociales y actas constitutivas listas para revisión del escribano.'
   },
   {
     num: '03',
-    icon: MessageSquare,
-    title: 'Secretaría Privada IA por WhatsApp',
+    icon: Stamp,
+    title: 'Impresión Calibrada en Papel Oficial',
     description:
-      'Partes diarios, foco urgente del día (qué hacer, conseguir y enviar) y recordatorios para no perder ningún plazo procesal.',
+      'Lienzo milimétrico CSJ (216 × 330 mm) para Protocolo, Certificación de Firmas, Concuerda y Legalización con calibración persistente y exportación A4.'
   },
   {
     num: '04',
     icon: FolderKanban,
-    title: 'Gestión de Escritos y Expedientes con IA',
+    title: 'Gestión de Escritos y Expedientes',
     description:
-      'Análisis de PDFs y fotos, cómputo de plazos CPC Paraguay y redacción asistida con memoria acumulada del caso.',
+      'Organización inteligente de escritos y causas, cómputo de plazos CPC Paraguay y Secretaría Privada por WhatsApp con recordatorios diarios.'
   },
   {
     num: '05',
-    icon: Building2,
-    title: 'Constitución de S.A. y Datos DNIT',
+    icon: Server,
+    title: 'Integración SIFEN v150 (DNIT)',
     description:
-      'Fichero inteligente de personas, consulta de RUC y generación de estatutos y actas societarias en minutos.',
+      'Infraestructura preparada para facturación electrónica en Paraguay con gestión de timbrado, ID/CSC, actividades económicas y certificados .p12 aislados.'
   },
   {
     num: '06',
     icon: Smartphone,
-    title: 'Multiusuario y Marca Propia',
+    title: 'Presupuestos Ley 879/81 y Multiusuario',
     description:
-      'Personalización de membretes, Registro Notarial o Matrícula, RUC, timbrado y acceso desde PC o App móvil (PWA).',
-  },
+      'Liquidación de honorarios notariales, tasas e IVA oficial con membrete propio, control de operadores por estudio y acceso web o App móvil (PWA).'
+  }
 ];
 
 const CarouselMockup: React.FC = () => {
@@ -282,7 +289,7 @@ const CarouselMockup: React.FC = () => {
     },
     {
       id: 'pagares',
-      title: 'Pagaré Fácil en 3 Pasos · Fuerza Ejecutiva',
+      title: 'Pagaré Fácil en 3 Pasos · Extracción Asistida',
       icon: <FileText className="w-4 h-4 text-blue-600 shrink-0" />,
       content: (
         <div className="w-full h-full bg-slate-50 rounded-xl border border-slate-200 overflow-hidden flex flex-col text-left">
@@ -290,13 +297,13 @@ const CarouselMockup: React.FC = () => {
             <div className="font-bold text-slate-900 text-xs tracking-tight truncate">
               Emisión y Control de Pagarés a la Orden
             </div>
-            <span className="text-[10px] font-bold text-blue-700 shrink-0">3 pasos</span>
+            <span className="text-[10px] font-bold text-blue-700 shrink-0">Validación humana</span>
           </div>
           <div className="p-3.5 flex-1 overflow-hidden space-y-2">
             {[
-              { name: 'Juan Carlos López Benítez', amount: '15.000.000 Gs.', date: 'Vence 15 Mar 2026', status: 'Vigente' },
+              { name: 'Juan Carlos López Benítez', amount: '15.000.000 Gs.', date: 'Vence 15 Mar 2026', status: 'Confirmado' },
               { name: 'María Fernanda Ruiz Díaz', amount: '8.500.000 Gs.', date: 'Vence 02 Abr 2026', status: 'Vigente' },
-              { name: 'Constructora del Este S.A.', amount: '45.000.000 Gs.', date: 'Venció 10 Feb 2026', status: 'Notificado' },
+              { name: 'Constructora del Este S.A.', amount: '45.000.000 Gs.', date: 'SIFEN v150 · RUC verificado', status: 'Trazable' },
             ].map((item, i) => (
               <div key={i} className="bg-white p-2.5 rounded-lg border border-slate-200 flex justify-between items-center gap-2">
                 <div className="min-w-0">
@@ -308,6 +315,38 @@ const CarouselMockup: React.FC = () => {
                 <span className="text-[10px] font-semibold text-slate-700 shrink-0">{item.status}</span>
               </div>
             ))}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'sifen-sa',
+      title: 'Constitución de S.A. y SIFEN v150 · DNIT',
+      icon: <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />,
+      content: (
+        <div className="w-full h-full bg-slate-50 rounded-xl border border-slate-200 overflow-hidden flex flex-col text-left">
+          <div className="bg-white p-3 border-b border-slate-200 flex justify-between items-center gap-2">
+            <div className="font-bold text-slate-900 text-xs tracking-tight truncate">
+              Entorno Aislado Multi-Tenant · Control Titular
+            </div>
+            <span className="text-[10px] font-mono font-bold text-emerald-700 shrink-0">SIFEN v150</span>
+          </div>
+          <div className="p-3.5 flex-1 flex flex-col justify-between space-y-2.5 text-xs">
+            <div className="bg-white p-3 rounded-lg border border-slate-200 space-y-1.5">
+              <div className="flex justify-between text-[11px] border-b border-slate-100 pb-1">
+                <span className="font-bold text-slate-900">Constitución de S.A. — Socios DNIT</span>
+                <span className="font-mono text-blue-700">RUC Validado</span>
+              </div>
+              <div className="text-[11px] text-slate-600 space-y-1">
+                <div>• Estatuto social y actas autocompletados con directorio local</div>
+                <div>• Certificado .p12 segregado en Google Cloud Storage</div>
+                <div>• Envío SIFEN bloqueado hasta confirmación del titular</div>
+              </div>
+            </div>
+            <div className="bg-slate-900 text-white p-2.5 rounded-lg flex justify-between items-center text-[11px]">
+              <span className="text-slate-300">Gobernanza IA + Human-in-the-Loop</span>
+              <span className="font-mono font-bold text-emerald-400">100% Auditado</span>
+            </div>
           </div>
         </div>
       ),
@@ -419,7 +458,10 @@ export const LandingPage: React.FC = () => {
               Por Rubro
             </a>
             <a href="#pilares" className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0">
-              Los 6 Pilares
+              Módulos
+            </a>
+            <a href="#gobernanza-ia" className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0">
+              Seguridad IA
             </a>
             <a href="#planes" className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0">
               Planes
@@ -427,9 +469,6 @@ export const LandingPage: React.FC = () => {
             <Link to="/recursos" className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0">
               Recursos
             </Link>
-            <a href="#faq" className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0">
-              FAQ
-            </a>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -439,7 +478,7 @@ export const LandingPage: React.FC = () => {
               onClick={() => navigate('/consola')}
               className="px-4 sm:px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl transition-all shadow-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
             >
-              <span>{currentUser ? 'Entrar a mi Consola' : 'Entrar a mi Consola'}</span>
+              <span>{currentUser ? 'Entrar a mi Consola' : 'Iniciar prueba gratuita'}</span>
               <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
@@ -449,46 +488,44 @@ export const LandingPage: React.FC = () => {
       <PWAInstallGuideModal pwa={pwaInstall} />
 
       <main className="flex-1 flex flex-col bg-white">
-        {/* 2. HERO PRINCIPAL CLARO Y DIRECTO */}
-        <section className="pt-14 pb-20 lg:pt-20 lg:pb-24 px-6 max-w-7xl mx-auto flex flex-col lg:flex-row items-center gap-12 lg:gap-16 w-full bg-white">
-          <div className="flex-1 space-y-7 text-center lg:text-left">
+        {/* 2. HERO PRINCIPAL ABOVE THE FOLD (CONVERSIÓN SEM + AUTORIDAD LEGAL-TECH) */}
+        <section className="pt-12 pb-16 lg:pt-18 lg:pb-20 px-6 max-w-7xl mx-auto flex flex-col lg:flex-row items-center gap-12 lg:gap-16 w-full bg-white">
+          <div className="flex-1 space-y-6 text-center lg:text-left">
             <p className="text-xs font-semibold text-blue-700 tracking-wide">
-              Software Legal-Tech en Paraguay · Gestión Notarial, Jurídica y Comercial
+              Software para Escribanías, Estudios y Empresas en Paraguay · Gobernanza de IA Legal
             </p>
 
-            <h1 className="text-3xl sm:text-5xl lg:text-[48px] font-black text-slate-900 leading-[1.12] tracking-tight text-balance max-w-2xl mx-auto lg:mx-0">
-              Dejá atrás el desorden operativo. Automatizá tu estudio o empresa con Inteligencia Artificial.
+            <h1 className="text-3xl sm:text-5xl lg:text-[48px] font-black text-slate-900 leading-[1.1] tracking-tight text-balance max-w-2xl mx-auto lg:mx-0">
+              Software Notarial, Pagarés y Facturación SIFEN con IA bajo control humano.
             </h1>
 
             <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl mx-auto lg:mx-0">
-              Los documentos dispersos, los trámites lentos y los plazos olvidados te cuestan horas y clientes. <strong className="text-slate-900 font-semibold">O.L.G.A.</strong> resuelve tu <strong className="text-slate-900 font-semibold">Organización, Legalización, Gestión y Administración</strong> en un solo sistema diseñado para escribanías, abogados, inmobiliarias, playas de vehículos y estudios contables en Paraguay.
+              <strong className="text-slate-900 font-semibold">O.L.G.A.</strong> automatiza <strong className="text-slate-900 font-semibold">Pagaré Fácil en 3 pasos</strong>, <strong className="text-slate-900 font-semibold">Constitución de S.A.</strong>, <strong className="text-slate-900 font-semibold">Gestión de Escritos</strong>, <strong className="text-slate-900 font-semibold">Impresión Calibrada en Papel Oficial CSJ</strong> e integración <strong className="text-slate-900 font-semibold">SIFEN v150</strong>. Diseñado con rigor notarial para escribanías, contadores, abogados, inmobiliarias, playas de vehículos y pymes en Paraguay.
             </p>
 
-            <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3.5 pt-1">
-              <button
-                type="button"
-                onClick={() => navigate('/consola')}
-                className="w-full sm:w-auto px-7 py-3.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 text-center flex items-center justify-center cursor-pointer gap-2 transition-all whitespace-nowrap shrink-0"
-              >
-                <span>Entrar a mi Consola</span>
-                <ArrowRight className="w-4 h-4 shrink-0" />
-              </button>
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => navigate('/consola')}
+                  className="w-full sm:w-auto px-7 py-3.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 text-center flex items-center justify-center cursor-pointer gap-2 transition-all whitespace-nowrap shrink-0"
+                >
+                  <span>{currentUser ? 'Entrar a mi Consola' : 'Iniciar prueba gratuita'}</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
 
-              <a
-                href="#planes"
-                className="w-full sm:w-auto px-7 py-3.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-sm font-bold rounded-xl text-center flex items-center justify-center gap-2 transition-all whitespace-nowrap shrink-0"
-              >
-                <span>Ver Planes y Tarifas</span>
-                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-              </a>
-            </div>
+                <a
+                  href="#gobernanza-ia"
+                  className="w-full sm:w-auto px-7 py-3.5 bg-white hover:bg-slate-50 text-slate-900 border border-slate-300 text-sm font-bold rounded-xl text-center flex items-center justify-center gap-2 transition-all whitespace-nowrap shrink-0"
+                >
+                  <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span>Ver arquitectura de seguridad</span>
+                </a>
+              </div>
 
-            <div className="flex flex-wrap items-center justify-center lg:justify-start gap-x-3 gap-y-1.5 text-xs font-medium text-slate-500 pt-4 border-t border-slate-200">
-              <span>Normativa paraguaya y Ley 879/81</span>
-              <span aria-hidden="true">·</span>
-              <span>Hojas de seguridad CSJ (216 × 330 mm)</span>
-              <span aria-hidden="true">·</span>
-              <span>Acceso web y App móvil</span>
+              <p className="text-xs font-medium text-slate-500">
+                Sin instalación · Configuración asistida · Datos aislados
+              </p>
             </div>
           </div>
 
@@ -499,8 +536,32 @@ export const LandingPage: React.FC = () => {
           </div>
         </section>
 
+        {/* BARRA DE CONFIANZA TÉCNICA (TRUST BAR) */}
+        <section aria-label="Indicadores de arquitectura y cumplimiento técnico" className="bg-slate-50 border-y border-slate-200">
+          <div className="max-w-7xl mx-auto px-6 py-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-6 text-xs font-semibold text-slate-700">
+              <div className="flex items-center justify-center lg:justify-start gap-2.5 py-1">
+                <Server className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>SIFEN v150 Ready</span>
+              </div>
+              <div className="flex items-center justify-center lg:justify-start gap-2.5 py-1">
+                <Database className="w-4 h-4 text-slate-800 shrink-0" />
+                <span>Arquitectura Multi-Tenant</span>
+              </div>
+              <div className="flex items-center justify-center lg:justify-start gap-2.5 py-1">
+                <Stamp className="w-4 h-4 text-red-600 shrink-0" />
+                <span>Calibrado para Papel Oficial</span>
+              </div>
+              <div className="flex items-center justify-center lg:justify-start gap-2.5 py-1">
+                <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>Datos Aislados en Google Cloud</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* 3. SOLUCIONES DISEÑADAS PARA TU RUBRO (PESTAÑAS INTERACTIVAS DOLOR -> SOLUCIÓN) */}
-        <section id="soluciones-rubro" className="py-20 lg:py-24 bg-slate-50 border-y border-slate-200 scroll-mt-20">
+        <section id="soluciones-rubro" className="py-20 lg:py-24 bg-white border-b border-slate-200 scroll-mt-20">
           <div className="max-w-7xl mx-auto px-6">
             <div className="max-w-3xl mx-auto text-center mb-12 space-y-3">
               <p className="text-xs font-semibold text-blue-700 tracking-wide">
@@ -522,6 +583,7 @@ export const LandingPage: React.FC = () => {
             >
               {RUBRO_SOLUTIONS.map((rubro) => {
                 const isActive = activeRubro === rubro.id;
+                const RubroIcon = rubro.icon;
                 return (
                   <button
                     key={rubro.id}
@@ -529,13 +591,14 @@ export const LandingPage: React.FC = () => {
                     role="tab"
                     aria-selected={isActive}
                     onClick={() => setActiveRubro(rubro.id)}
-                    className={`px-4 py-2.5 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
+                    className={`px-4 py-2.5 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 border inline-flex items-center gap-2 ${
                       isActive
                         ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
                         : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:text-slate-900'
                     }`}
                   >
-                    {rubro.tabLabel}
+                    <RubroIcon className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-400' : 'text-slate-500'}`} />
+                    <span>{rubro.tabLabel}</span>
                   </button>
                 );
               })}
@@ -617,18 +680,18 @@ export const LandingPage: React.FC = () => {
           </div>
         </section>
 
-        {/* 4. LOS 6 PILARES DE O.L.G.A. (GRILLA 3x2) */}
-        <section id="pilares" className="py-20 lg:py-24 bg-white border-b border-slate-200 scroll-mt-20">
+        {/* 4. MÓDULOS PRINCIPALES DE O.L.G.A. (GRILLA 3x2) */}
+        <section id="pilares" className="py-20 lg:py-24 bg-slate-50/70 border-b border-slate-200 scroll-mt-20">
           <div className="max-w-7xl mx-auto px-6">
             <div className="max-w-3xl mx-auto text-center mb-14 space-y-3">
               <p className="text-xs font-semibold text-blue-700 tracking-wide">
-                Capacidades centrales de la plataforma
+                Módulos operativos diseñados para Paraguay
               </p>
               <h2 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight text-balance">
-                Los 6 Pilares de O.L.G.A.
+                Módulos principales de O.L.G.A.
               </h2>
               <p className="text-slate-600 text-base leading-relaxed">
-                Herramientas concretas para emitir pagarés a la orden, imprimir hojas de seguridad CSJ, controlar plazos CPC Paraguay y ordenar tu estudio o empresa sin complicaciones.
+                Precisión notarial aplicada a la operación diaria: gestión de pagarés, constitución de S.A. Paraguay, escritos, papel oficial CSJ y facturación electrónica SIFEN v150 para escribanías, contadores, abogados, inmobiliarias, playas de vehículos y pymes.
               </p>
             </div>
 
@@ -665,25 +728,28 @@ export const LandingPage: React.FC = () => {
           </div>
         </section>
 
+        {/* 5. SEGURIDAD Y GOBERNANZA DE IA (PRIORIDAD ALTA) */}
+        <GobernanzaSection onStartTrial={() => navigate('/consola')} />
+
         {/* SIFEN & FACTURACIÓN ELECTRÓNICA PARAGUAY */}
         <section className="py-16 bg-slate-50 border-b border-slate-200">
           <div className="max-w-7xl mx-auto px-6">
             <div className="bg-slate-900 text-white rounded-3xl p-8 sm:p-10 flex flex-col lg:flex-row items-center justify-between gap-8">
               <div className="space-y-3 max-w-2xl text-center lg:text-left">
                 <p className="text-xs font-semibold text-amber-300">
-                  Compatibilidad Tributaria Nacional · SIFEN y DNIT
+                  Compatibilidad Tributaria Nacional · SIFEN v150 y DNIT
                 </p>
                 <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-balance">
-                  Presupuestos notariales y validación de RUC listos para Paraguay
+                  Presupuestos Ley 879/81, validación RUC/DV y SIFEN v150 en un solo flujo
                 </h2>
                 <p className="text-slate-300 text-sm sm:text-base leading-relaxed">
-                  O.L.G.A. integra desglose arancelario bajo Ley 879/81, cálculo automático de IVA y comprobación de RUC y dígito verificador para que cada presupuesto y documento esté ordenado desde el primer clic.
+                  O.L.G.A. combina desglose arancelario notarial, cálculo automático de IVA oficial, consulta de RUC bajo demanda e infraestructura preparada para facturación electrónica SIFEN sin frenar tu operativa diaria.
                 </p>
               </div>
               <div className="flex flex-col sm:flex-row gap-4 shrink-0">
                 <div className="bg-white/10 border border-white/15 px-6 py-4 rounded-2xl text-center">
-                  <span className="block text-2xl font-black text-amber-400 font-mono tabular-nums">10% / 5%</span>
-                  <span className="text-xs text-slate-300">Desglose IVA Oficial</span>
+                  <span className="block text-2xl font-black text-amber-400 font-mono tabular-nums">v150</span>
+                  <span className="text-xs text-slate-300">SIFEN Paraguay Ready</span>
                 </div>
                 <div className="bg-white/10 border border-white/15 px-6 py-4 rounded-2xl text-center">
                   <span className="block text-2xl font-black text-emerald-400 font-mono">RUC / DV</span>
@@ -1297,27 +1363,63 @@ export const LandingPage: React.FC = () => {
           </div>
         </section>
 
+        {/* 8. CTA FINAL DE CIERRE (SEM CONVERSIÓN) */}
+        <section className="py-20 bg-slate-900 text-white border-t border-slate-800">
+          <div className="max-w-5xl mx-auto px-6 text-center space-y-6">
+            <p className="text-xs font-bold uppercase tracking-widest text-blue-400">
+              Implementación asistida en Paraguay
+            </p>
+            <h2 className="text-3xl sm:text-4xl font-black text-white tracking-tight text-balance">
+              Velocidad de IA en tu operativa diaria, con el respaldo de gobernanza que exige tu firma.
+            </h2>
+            <p className="text-sm sm:text-base text-slate-300 max-w-2xl mx-auto leading-relaxed">
+              Activá tu entorno multi-tenant aislado en Google Cloud para emitir pagarés, constituir S.A., calibrar hojas oficiales CSJ y operar con SIFEN v150 bajo confirmación humana obligatoria.
+            </p>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3.5 pt-2">
+              <button
+                type="button"
+                onClick={() => navigate('/consola')}
+                className="w-full sm:w-auto px-8 py-4 bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold rounded-xl shadow-lg shadow-blue-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>{currentUser ? 'Entrar a mi Consola' : 'Solicitar acceso y probar gratis'}</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+              <a
+                href="#planes"
+                className="w-full sm:w-auto px-7 py-4 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-sm font-bold rounded-xl flex items-center justify-center gap-2 transition-all whitespace-nowrap shrink-0"
+              >
+                <span>Ver planes en Guaraníes</span>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </a>
+            </div>
+            <p className="text-xs text-slate-400">
+              Sin instalación · Configuración asistida · Datos aislados
+            </p>
+          </div>
+        </section>
+
       </main>
 
-      {/* 8. FOOTER INSTITUCIONAL */}
+      {/* 9. FOOTER INSTITUCIONAL */}
       <footer className="bg-slate-950 text-white py-14 px-6 mt-auto border-t border-slate-900">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-8 border-b border-slate-800 pb-10 mb-8">
           <div className="flex flex-col items-center md:items-start gap-3">
             <Logo darkTheme={true} />
             <p className="text-xs text-slate-400 max-w-md text-center md:text-left mt-1">
-              Software legal-tech en Paraguay para gestión notarial, sistema para abogados CPC Paraguay, pagarés a la orden, hojas de seguridad CSJ y secretaría IA por WhatsApp.
+              Software para escribanías en Paraguay, gestión de pagarés, constitución de S.A. Paraguay, impresión en papel oficial CSJ, facturación electrónica SIFEN v150 y gobernanza de IA legal.
             </p>
           </div>
 
           <div className="flex flex-wrap justify-center gap-6 text-xs text-slate-400 font-semibold">
             <a href="#soluciones-rubro" className="hover:text-white transition-colors">Soluciones por Rubro</a>
-            <a href="#pilares" className="hover:text-white transition-colors">Los 6 Pilares</a>
+            <a href="#pilares" className="hover:text-white transition-colors">Módulos</a>
+            <a href="#gobernanza-ia" className="hover:text-white transition-colors">Seguridad IA</a>
             <a href="#planes" className="hover:text-white transition-colors">Planes y Precios</a>
             <Link to="/recursos" className="hover:text-white transition-colors">Guías y Recursos</Link>
             <a href="#faq" className="hover:text-white transition-colors">Preguntas Frecuentes</a>
             <Link to="/privacidad" className="hover:text-white transition-colors">Privacidad</Link>
             <Link to="/terminos" className="hover:text-white transition-colors">Términos</Link>
-            <button onClick={() => navigate('/consola')} className="hover:text-white transition-colors cursor-pointer text-slate-300">Entrar a mi Consola</button>
+            <button type="button" onClick={() => navigate('/consola')} className="hover:text-white transition-colors cursor-pointer text-slate-300">Entrar a mi Consola</button>
           </div>
         </div>
 

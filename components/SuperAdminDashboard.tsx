@@ -1893,7 +1893,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
                 }`}
               >
                 <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
-                Onboarding SIFEN
+                Empresas SIFEN / Onboarding
               </button>
             </div>
           </div>

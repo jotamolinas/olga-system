@@ -38,6 +38,7 @@ import { limpiarLatexJuridico } from './services/gemini';
 import { EscritosTab } from './components/EscritosTab';
 import { SuperAdminDashboard } from './components/SuperAdminDashboard';
 import { SuperAdminOnboarding } from './components/SuperAdminOnboarding';
+import { VendorSifenOnboarding } from './components/VendorSifenOnboarding';
 import { SuperAdminLicitacionesTab } from './components/SuperAdminLicitacionesTab';
 import { FichaProfesional } from './components/FichaProfesional';
 import { ConfiguracionCuentaTab } from './components/ConfiguracionCuentaTab';
@@ -3847,6 +3848,7 @@ export default function App() {
       />
       <Route path="/consola" element={<ConsolaApp />} />
       <Route path="/consola/admin" element={<ConsolaApp forceAdmin={true} />} />
+      <Route path="/onboarding/sifen" element={<VendorSifenOnboarding />} />
       <Route path="/registro-operador" element={<RegistroOperador />} />
       <Route path="/lienzo-notarial/hoja-0" element={<EditorNotarialOficial hojaInicial="hoja-0" />} />
       <Route path="/lienzo-notarial/hoja-1" element={<EditorNotarialOficial hojaInicial="hoja-1" />} />
