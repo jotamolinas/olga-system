@@ -5,7 +5,7 @@ import {
   ArrowRight, Users, MessageSquare, Building2, Car, Briefcase,
   Bot, Target, Stamp, Calculator, Sparkles,
   HelpCircle, ChevronRight, BookOpen, AlertCircle, CheckCircle2,
-  Smartphone, FolderKanban, Star, Lock, Server, Database
+  Smartphone, FolderKanban, Star, Lock, Server, Database, Store
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth } from '../services/auth';
@@ -31,7 +31,7 @@ const Logo: React.FC<{ darkTheme?: boolean }> = ({ darkTheme = false }) => (
   </div>
 );
 
-type RubroId = 'escribanos' | 'abogados' | 'playas' | 'inmobiliarias' | 'contadores';
+type RubroId = 'pymes' | 'playas' | 'inmobiliarias' | 'contadores' | 'abogados' | 'escribanos';
 
 interface RubroSolution {
   id: RubroId;
@@ -45,63 +45,18 @@ interface RubroSolution {
 
 const RUBRO_SOLUTIONS: RubroSolution[] = [
   {
-    id: 'escribanos',
-    tabLabel: 'Escribanos',
-    icon: Scale,
-    title: 'Escribanías y Registros Notariales en Paraguay',
+    id: 'pymes',
+    tabLabel: 'Pymes y Comercios',
+    icon: Store,
+    title: 'Pymes, Empresas Comerciales y Servicios en Paraguay',
     dolor:
-      'Desperdiciar fojas de seguridad CSJ por desfasajes de margen, cargar manualmente pagarés o armar escrituras de Constitución de S.A. y presupuestos desde cero.',
+      'Operar con planillas sueltas, demoras al facturar electrónicamente y falta de control ordenado sobre recibos, cuentas por cobrar y pagarés de clientes.',
     solucion:
-      'Impresión Calibrada en Papel Oficial Notarial (Protocolo, Certificación de Firmas, Concuerda y Legalización), Pagaré Fácil con extracción asistida en 3 pasos, Constitución de S.A. con autocompletado de socios DNIT, facturación SIFEN v150 y presupuestos Ley 879/81.',
+      'Facturación Electrónica SIFEN v150 rápida, emisión y control de pagarés en 3 pasos, recibos con control de saldos y orden administrativo centralizado en un solo entorno.',
     highlights: [
-      'Calibración milimétrica persistente (216 × 330 mm) por plantilla y exportación limpia A4.',
-      'Cálculo automático de honorarios y tasas bajo Arancel Oficial Ley 879/81.',
-      'Estatutos, actas de Constitución de S.A. y pagarés a la orden bajo validación humana.'
-    ]
-  },
-  {
-    id: 'contadores',
-    tabLabel: 'Contadores y Estudios',
-    icon: Calculator,
-    title: 'Contadores, Estudios Contables y Pymes',
-    dolor:
-      'Carga repetitiva de socios en trámites societarios, consultas manuales de RUC y controles fragmentados para facturación electrónica SIFEN.',
-    solucion:
-      'Consulta de RUC y dígito verificador bajo demanda, autocompletado de socios para Constitución de S.A. (estatutos y actas + DNIT), preparación ordenada para SIFEN v150 y trazabilidad clara de clientes y cobranzas.',
-    highlights: [
-      'Validación de RUC/DV conectada al directorio de clientes y socios.',
-      'Soporte a facturación electrónica SIFEN v150 con certificados .p12 aislados.',
-      'Presupuestos, recibos y documentación societaria centralizados en la nube.'
-    ]
-  },
-  {
-    id: 'abogados',
-    tabLabel: 'Abogados Litigantes',
-    icon: Briefcase,
-    title: 'Abogados y Estudios Jurídicos',
-    dolor:
-      'Riesgo de vencimiento en plazos cortos del CPC, control manual de causas y redacción reiterativa de escritos procesales.',
-    solucion:
-      'Gestión de Escritos y expedientes con memoria acumulada de la causa, análisis asistido de cédulas y providencias, cómputo de plazos CPC Paraguay y Secretaría Privada por WhatsApp con avisos diarios.',
-    highlights: [
-      'Lectura asistida de PDFs y cédulas con cálculo de plazos procesales del CPC.',
-      'Memoria estructurada por expediente separando parte actora y demandada.',
-      'Confirmación humana obligatoria antes de cerrar o presentar cualquier escrito.'
-    ]
-  },
-  {
-    id: 'inmobiliarias',
-    tabLabel: 'Inmobiliarias',
-    icon: Building2,
-    title: 'Inmobiliarias, Loteadoras y Desarrolladoras',
-    dolor:
-      'Demoras al emitir contratos de compraventa o alquiler y falta de control centralizado de cuotas, vencimientos y pagarés ejecutivos.',
-    solucion:
-      'Pagaré Fácil en 3 pasos para respaldar financiación de lotes e inmuebles, Gestión de Escritos y contratos listos para firmar, cobranzas con saldo prorrateado y carpeta digital por cliente.',
-    highlights: [
-      'Contratos de reserva, alquiler y compraventa con datos reutilizables.',
-      'Pagarés a la orden con montos en letras en guaraníes y control de cuotas.',
-      'Historial ordenado por operación, cliente y comprobante emitido.'
+      'Facturación Electrónica SIFEN v150 con validación de RUC/DV ante DNIT en tiempo real.',
+      'Emisión y seguimiento de pagarés a la orden, recibos y cobranzas en Guaraníes, Dólares o Reales.',
+      'Contratos comerciales, presupuestos con marca propia y acceso multiusuario en la nube.'
     ]
   },
   {
@@ -110,13 +65,73 @@ const RUBRO_SOLUTIONS: RubroSolution[] = [
     icon: Car,
     title: 'Playas de Vehículos y Concesionarias',
     dolor:
-      'Errores de tipeo en pagarés financiados, lentitud al entregar documentación en salón de ventas y desorden en cuentas por cobrar.',
+      'Errores de tipeo en pagarés financiados, lentitud al entregar contratos en el cierre de venta y desorden en el seguimiento de cuotas.',
     solucion:
-      'Emisión de pagarés ejecutivos en 3 pasos sin discrepancias numéricas, contratos privados de compraventa vehicular, directorio verificado por C.I./RUC y control de recibos parciales.',
+      'Pagaré Fácil en 3 pasos, contratos de compraventa vehicular asistidos con IA, verificación RUC/DNIT instantánea y facturación electrónica SIFEN v150.',
     highlights: [
-      'Pagarés a la orden con cláusula sin protesto y vencimientos automáticos.',
-      'Fichero unificado de compradores y codeudores con validación de RUC/C.I.',
-      'Cierre rápido de ventas financiadas con trazabilidad de pagos.'
+      'Pagaré Fácil en 3 pasos con montos en letras, cláusula sin protesto y control de cuotas.',
+      'Contratos privados de compraventa asistidos con IA y directorio verificado por C.I./RUC.',
+      'Facturación electrónica SIFEN v150 y cobranzas vinculadas al historial de cada cliente.'
+    ]
+  },
+  {
+    id: 'inmobiliarias',
+    tabLabel: 'Inmobiliarias',
+    icon: Building2,
+    title: 'Inmobiliarias, Loteadoras y Desarrolladoras',
+    dolor:
+      'Redacción lenta de contratos de alquiler o venta, control disperso de cuotas financiadas y desconexión entre cobranzas y facturación.',
+    solucion:
+      'Gestión de contratos de alquiler y compraventa con IA, control de cuotas y pagarés a la orden, y facturación electrónica SIFEN integrada.',
+    highlights: [
+      'Contratos de reserva, alquiler y compraventa generados con datos reutilizables.',
+      'Control de cuotas, pagarés ejecutivos y recibos prorrateados por operación.',
+      'Facturación electrónica SIFEN v150 y carpeta digital ordenada por cliente.'
+    ]
+  },
+  {
+    id: 'contadores',
+    tabLabel: 'Contadores y Estudios',
+    icon: Calculator,
+    title: 'Contadores y Estudios Contables',
+    dolor:
+      'Cambiar entre múltiples herramientas para gestionar clientes, revisar RUC manualmente y sostener trazabilidad documental para SIFEN y trámites societarios.',
+    solucion:
+      'Operación multi-empresa en entornos aislados, trazabilidad DNIT/SIFEN v150, validación de RUC bajo demanda y control documental centralizado.',
+    highlights: [
+      'Entorno multi-tenant con trazabilidad DNIT/SIFEN v150 y certificados .p12 segregados.',
+      'Consulta rápida de RUC/DV y organización centralizada de documentación por cliente.',
+      'Autocompletado de socios para trámites societarios, presupuestos y cobranzas.'
+    ]
+  },
+  {
+    id: 'abogados',
+    tabLabel: 'Abogados',
+    icon: Briefcase,
+    title: 'Abogados y Estudios Jurídicos',
+    dolor:
+      'Riesgo de vencimiento en plazos cortos del CPC, dispersión de expedientes y redacción repetitiva de escritos y títulos de crédito.',
+    solucion:
+      'Redacción y control de escritos con IA bajo confirmación humana, gestión de expedientes con memoria acumulada, Secretaría Privada por WhatsApp y pagarés ejecutivos.',
+    highlights: [
+      'Escritos asistidos con IA bajo validación humana obligatoria y control de plazos CPC Paraguay.',
+      'Gestión de expedientes con memoria estructurada por causa y avisos diarios por WhatsApp.',
+      'Emisión de pagarés ejecutivos a la orden, cobranzas y facturación electrónica SIFEN.'
+    ]
+  },
+  {
+    id: 'escribanos',
+    tabLabel: 'Escribanías',
+    icon: Scale,
+    title: 'Escribanías y Registros Notariales',
+    dolor:
+      'Desperdiciar fojas de seguridad CSJ por desfasajes de margen, armar escrituras de Constitución de S.A. desde cero y calcular presupuestos manualmente.',
+    solucion:
+      'Todo el ecosistema empresarial de O.L.G.A. (SIFEN v150, Pagaré Fácil, gestión documental y cobranzas) más módulos especializados de Constitución de S.A. e Impresión Calibrada en Papel Oficial CSJ.',
+    highlights: [
+      'Constitución de S.A. con autocompletado de socios DNIT, estatutos y actas.',
+      'Impresión Calibrada en Papel Oficial CSJ (216 × 330 mm) para Protocolo, Certificación, Concuerda y Legalización.',
+      'Presupuestos notariales bajo Arancel Oficial Ley 879/81 y facturación electrónica SIFEN v150.'
     ]
   }
 ];
@@ -124,45 +139,45 @@ const RUBRO_SOLUTIONS: RubroSolution[] = [
 const SIX_PILLARS = [
   {
     num: '01',
-    icon: FileText,
-    title: 'Pagaré Fácil (3 pasos)',
+    icon: Server,
+    title: 'Facturación Electrónica SIFEN v150',
     description:
-      'Extracción asistida por IA, validación de C.I./RUC, cálculo automático en letras y control de cuotas para emitir títulos ejecutivos sin errores en Paraguay.'
+      'Emití y gestioná comprobantes electrónicos en Paraguay con timbrado, ID/CSC, validación RUC/DNIT en tiempo real y certificados .p12 aislados.'
   },
   {
     num: '02',
-    icon: Building2,
-    title: 'Constitución de S.A. + DNIT',
+    icon: FileText,
+    title: 'Pagaré Fácil (3 pasos)',
     description:
-      'Autocompletado de socios con consulta de RUC, generación estructurada de estatutos sociales y actas constitutivas listas para revisión del escribano.'
+      'Extracción asistida por IA, validación de C.I./RUC, cálculo automático en letras y control de cuotas para emitir pagarés ejecutivos sin errores.'
   },
   {
     num: '03',
-    icon: Stamp,
-    title: 'Impresión Calibrada en Papel Oficial',
+    icon: FolderKanban,
+    title: 'Contratos, Escritos y Expedientes con IA',
     description:
-      'Lienzo milimétrico CSJ (216 × 330 mm) para Protocolo, Certificación de Firmas, Concuerda y Legalización con calibración persistente y exportación A4.'
+      'Generación y control de contratos comerciales, alquileres, compraventas, escritos procesales y avisos por WhatsApp siempre bajo confirmación humana.'
   },
   {
     num: '04',
-    icon: FolderKanban,
-    title: 'Gestión de Escritos y Expedientes',
+    icon: Calculator,
+    title: 'Cobranzas, Recibos y Presupuestos',
     description:
-      'Organización inteligente de escritos y causas, cómputo de plazos CPC Paraguay y Secretaría Privada por WhatsApp con recordatorios diarios.'
+      'Control de cuotas y facturas a crédito con prorrateo automático, recibos en Gs., USD o BRL y presupuestos con membrete propio (incluye Ley 879/81).'
   },
   {
     num: '05',
-    icon: Server,
-    title: 'Integración SIFEN v150 (DNIT)',
+    icon: Building2,
+    title: 'Constitución de S.A. + Validación DNIT',
     description:
-      'Infraestructura preparada para facturación electrónica en Paraguay con gestión de timbrado, ID/CSC, actividades económicas y certificados .p12 aislados.'
+      'Directorio inteligente de clientes y socios, consulta de RUC/DV y generación ágil de estatutos sociales y actas constitutivas.'
   },
   {
     num: '06',
-    icon: Smartphone,
-    title: 'Presupuestos Ley 879/81 y Multiusuario',
+    icon: Stamp,
+    title: 'Impresión Calibrada CSJ y Exportación A4',
     description:
-      'Liquidación de honorarios notariales, tasas e IVA oficial con membrete propio, control de operadores por estudio y acceso web o App móvil (PWA).'
+      'Exportación A4 limpia para cualquier negocio más Lienzo Notarial milimétrico (216 × 330 mm) para fojas de seguridad oficiales y acceso web o PWA.'
   }
 ];
 
@@ -406,7 +421,7 @@ export const LandingPage: React.FC = () => {
   const navigate = useNavigate();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [isAnnual, setIsAnnual] = useState(false);
-  const [activeRubro, setActiveRubro] = useState<RubroId>('escribanos');
+  const [activeRubro, setActiveRubro] = useState<RubroId>('pymes');
   const [currentUser, setCurrentUser] = useState<User | null>(auth?.currentUser || null);
   const pwaInstall = usePWAInstall();
 
@@ -478,7 +493,7 @@ export const LandingPage: React.FC = () => {
               onClick={() => navigate('/consola')}
               className="px-4 sm:px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl transition-all shadow-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
             >
-              <span>{currentUser ? 'Entrar a mi Consola' : 'Iniciar prueba gratuita'}</span>
+              <span>Entrar a mi Consola</span>
               <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
@@ -488,19 +503,19 @@ export const LandingPage: React.FC = () => {
       <PWAInstallGuideModal pwa={pwaInstall} />
 
       <main className="flex-1 flex flex-col bg-white">
-        {/* 2. HERO PRINCIPAL ABOVE THE FOLD (CONVERSIÓN SEM + AUTORIDAD LEGAL-TECH) */}
+        {/* 2. HERO PRINCIPAL ABOVE THE FOLD (SISTEMA TOTAL + CONVERSIÓN SEM) */}
         <section className="pt-12 pb-16 lg:pt-18 lg:pb-20 px-6 max-w-7xl mx-auto flex flex-col lg:flex-row items-center gap-12 lg:gap-16 w-full bg-white">
           <div className="flex-1 space-y-6 text-center lg:text-left">
             <p className="text-xs font-semibold text-blue-700 tracking-wide">
-              Software para Escribanías, Estudios y Empresas en Paraguay · Gobernanza de IA Legal
+              Plataforma Integral para Empresas, Estudios y Profesionales en Paraguay · IA bajo Control Humano
             </p>
 
             <h1 className="text-3xl sm:text-5xl lg:text-[48px] font-black text-slate-900 leading-[1.1] tracking-tight text-balance max-w-2xl mx-auto lg:mx-0">
-              Software Notarial, Pagarés y Facturación SIFEN con IA bajo control humano.
+              El Sistema Total de Gestión, Pagarés y Facturación SIFEN con IA para Paraguay.
             </h1>
 
             <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl mx-auto lg:mx-0">
-              <strong className="text-slate-900 font-semibold">O.L.G.A.</strong> automatiza <strong className="text-slate-900 font-semibold">Pagaré Fácil en 3 pasos</strong>, <strong className="text-slate-900 font-semibold">Constitución de S.A.</strong>, <strong className="text-slate-900 font-semibold">Gestión de Escritos</strong>, <strong className="text-slate-900 font-semibold">Impresión Calibrada en Papel Oficial CSJ</strong> e integración <strong className="text-slate-900 font-semibold">SIFEN v150</strong>. Diseñado con rigor notarial para escribanías, contadores, abogados, inmobiliarias, playas de vehículos y pymes en Paraguay.
+              <strong className="text-slate-900 font-semibold">O.L.G.A.</strong> unifica en un solo entorno la <strong className="text-slate-900 font-semibold">Facturación Electrónica SIFEN v150</strong>, <strong className="text-slate-900 font-semibold">Pagaré Fácil en 3 pasos</strong>, generación y control de contratos/documentos con IA y validación DNIT en tiempo real. Construido con estándar de rigor legal y notarial para potenciar pymes, playas de vehículos, inmobiliarias, contadores, abogados y escribanías.
             </p>
 
             <div className="space-y-3 pt-1">
@@ -510,7 +525,7 @@ export const LandingPage: React.FC = () => {
                   onClick={() => navigate('/consola')}
                   className="w-full sm:w-auto px-7 py-3.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 text-center flex items-center justify-center cursor-pointer gap-2 transition-all whitespace-nowrap shrink-0"
                 >
-                  <span>{currentUser ? 'Entrar a mi Consola' : 'Iniciar prueba gratuita'}</span>
+                  <span>Entrar a mi Consola</span>
                   <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
 
@@ -685,13 +700,13 @@ export const LandingPage: React.FC = () => {
           <div className="max-w-7xl mx-auto px-6">
             <div className="max-w-3xl mx-auto text-center mb-14 space-y-3">
               <p className="text-xs font-semibold text-blue-700 tracking-wide">
-                Módulos operativos diseñados para Paraguay
+                Módulos operativos diseñados para empresas y profesionales en Paraguay
               </p>
               <h2 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight text-balance">
                 Módulos principales de O.L.G.A.
               </h2>
               <p className="text-slate-600 text-base leading-relaxed">
-                Precisión notarial aplicada a la operación diaria: gestión de pagarés, constitución de S.A. Paraguay, escritos, papel oficial CSJ y facturación electrónica SIFEN v150 para escribanías, contadores, abogados, inmobiliarias, playas de vehículos y pymes.
+                Un solo sistema operativo para llevar tu trabajo al siguiente nivel: facturación electrónica SIFEN v150, gestión de pagarés, contratos y escritos con IA, cobranzas, validación DNIT y módulos avanzados para estudios y escribanías.
               </p>
             </div>
 
@@ -740,10 +755,10 @@ export const LandingPage: React.FC = () => {
                   Compatibilidad Tributaria Nacional · SIFEN v150 y DNIT
                 </p>
                 <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-balance">
-                  Presupuestos Ley 879/81, validación RUC/DV y SIFEN v150 en un solo flujo
+                  Facturación SIFEN v150, validación RUC/DV y presupuestos en un solo flujo
                 </h2>
                 <p className="text-slate-300 text-sm sm:text-base leading-relaxed">
-                  O.L.G.A. combina desglose arancelario notarial, cálculo automático de IVA oficial, consulta de RUC bajo demanda e infraestructura preparada para facturación electrónica SIFEN sin frenar tu operativa diaria.
+                  O.L.G.A. integra consulta de RUC en tiempo real, cálculo automático de IVA oficial, emisión SIFEN v150 con certificados aislados y desglose arancelario Ley 879/81 para empresas, estudios y escribanías en Paraguay.
                 </p>
               </div>
               <div className="flex flex-col sm:flex-row gap-4 shrink-0">
@@ -1370,10 +1385,10 @@ export const LandingPage: React.FC = () => {
               Implementación asistida en Paraguay
             </p>
             <h2 className="text-3xl sm:text-4xl font-black text-white tracking-tight text-balance">
-              Velocidad de IA en tu operativa diaria, con el respaldo de gobernanza que exige tu firma.
+              Velocidad de IA en tu operativa diaria, con el control total que exige tu negocio.
             </h2>
             <p className="text-sm sm:text-base text-slate-300 max-w-2xl mx-auto leading-relaxed">
-              Activá tu entorno multi-tenant aislado en Google Cloud para emitir pagarés, constituir S.A., calibrar hojas oficiales CSJ y operar con SIFEN v150 bajo confirmación humana obligatoria.
+              Activá tu entorno multi-tenant aislado en Google Cloud para facturar con SIFEN v150, emitir pagarés y automatizar tus documentos bajo confirmación humana obligatoria.
             </p>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3.5 pt-2">
               <button
@@ -1381,7 +1396,7 @@ export const LandingPage: React.FC = () => {
                 onClick={() => navigate('/consola')}
                 className="w-full sm:w-auto px-8 py-4 bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold rounded-xl shadow-lg shadow-blue-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
-                <span>{currentUser ? 'Entrar a mi Consola' : 'Solicitar acceso y probar gratis'}</span>
+                <span>{currentUser ? 'Entrar a mi Consola' : 'Entrar a mi Consola'}</span>
                 <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
               <a
@@ -1406,7 +1421,7 @@ export const LandingPage: React.FC = () => {
           <div className="flex flex-col items-center md:items-start gap-3">
             <Logo darkTheme={true} />
             <p className="text-xs text-slate-400 max-w-md text-center md:text-left mt-1">
-              Software para escribanías en Paraguay, gestión de pagarés, constitución de S.A. Paraguay, impresión en papel oficial CSJ, facturación electrónica SIFEN v150 y gobernanza de IA legal.
+              Sistema integral de gestión documental, pagarés, facturación electrónica SIFEN v150 e IA bajo control humano para empresas, profesionales y escribanías en Paraguay.
             </p>
           </div>
 

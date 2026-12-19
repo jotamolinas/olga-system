@@ -24,48 +24,48 @@ export const GOBERNANZA_FAQS: GobernanzaFaqItem[] = [
     id: 'datos-ia',
     question: '¿Qué datos procesa la IA y cuáles quedan solo en mi base de datos?',
     answer:
-      'La IA procesa exclusivamente el fragmento documental que el operador envía en ese momento (por ejemplo, una cédula, un pagaré o un borrador de estatuto) para extraer campos estructurados o redactar propuestas. Tus expedientes completos, fichero de personas, presupuestos, llaves y certificados digitales .p12 permanecen exclusivamente en tu entorno aislado de Firebase y Google Cloud, y nunca se utilizan para entrenar modelos públicos.'
+      'La IA procesa exclusivamente el fragmento documental que el operador envía en ese momento (por ejemplo, una cédula, un contrato, un pagaré o un borrador societario) para extraer campos estructurados o proponer redacción. La información completa de tu empresa o estudio —clientes, comprobantes, expedientes, recibos, llaves y certificados digitales .p12— permanece exclusivamente en tu entorno aislado de Firebase y Google Cloud, y nunca se utiliza para entrenar modelos públicos.'
   },
   {
     id: 'certificados-p12',
     question: '¿Cómo se protegen los certificados .p12 para facturación electrónica SIFEN?',
     answer:
-      'Cada certificado PKCS#12 (.p12 / .pfx) y su contraseña de apertura se resguardan de forma aislada por contribuyente en Google Cloud Storage y backend SIFEN dedicado, separados del navegador y de otros clientes. Ningún vendedor externo ni otro inquilino puede visualizar certificados, claves privadas ni transmitir documentos tributarios en nombre de otra empresa.'
+      'Cada certificado PKCS#12 (.p12 / .pfx) y su contraseña de apertura se resguardan de forma aislada por contribuyente en Google Cloud Storage y backend SIFEN dedicado, separados del navegador y de otros clientes. Ningún vendedor externo ni otra empresa o estudio puede visualizar certificados, claves privadas ni transmitir facturas electrónicas en nombre de tu contribuyente.'
   },
   {
     id: 'confirmacion-manual',
     question: '¿Qué acciones requieren confirmación manual obligatoria?',
     answer:
-      'Todas las acciones con efecto jurídico o fiscal exigen validación explícita del titular u operador autorizado: transmitir comprobantes electrónicos a SIFEN v150 (DNIT), emitir pagarés a la orden definitivos, cerrar estatutos o actas de Constitución de S.A., y ejecutar la impresión física en fojas de seguridad notariales CSJ.'
+      'Todas las acciones con impacto comercial, jurídico o fiscal exigen validación explícita del titular o usuario autorizado de tu empresa o estudio: transmitir comprobantes electrónicos a SIFEN v150 (DNIT), emitir pagarés a la orden definitivos, cerrar contratos, escritos o actas de Constitución de S.A., y ejecutar la impresión física en papel oficial.'
   },
   {
     id: 'calibracion-papel-oficial',
-    question: '¿Cómo funciona la calibración en papel oficial notarial y exportación A4?',
+    question: '¿Cómo funciona la exportación limpia A4 y la calibración en papel oficial?',
     answer:
-      'El Lienzo Notarial incorpora coordenadas milimétricas independientes por plantilla (Protocolo, Certificación de Firmas, Concuerda y Legalización) ajustadas al formato oficial de 216 × 330 mm, guardadas por escribanía para cada impresora. Antes de consumir una sola foja valorada, podés revisar y exportar una versión limpia en formato A4 o PDF para verificación humana.'
+      'Para empresas, estudios contables, inmobiliarias, playas de vehículos y abogados, O.L.G.A. genera documentos, contratos, recibos y pagarés listos para imprimir o exportar en formato A4 y PDF limpio. Además, para escribanías incluye el Lienzo Notarial con coordenadas milimétricas independientes por plantilla (Protocolo, Certificación de Firmas, Concuerda y Legalización) ajustadas a hojas oficiales CSJ de 216 × 330 mm.'
   }
 ];
 
 const CONTROL_MATRIX = [
   {
-    proceso: 'Pagaré Fácil (3 pasos)',
-    iaAsiste: 'Extrae montos, cuotas, fechas y datos del deudor desde texto o borrador.',
-    controlTitular: 'Verificación de C.I./RUC, importe en letras y emisión definitiva manual.'
-  },
-  {
-    proceso: 'Constitución de S.A. + DNIT',
-    iaAsiste: 'Autocompleta socios, capital y estructura de estatutos y actas.',
-    controlTitular: 'Revisión de cláusulas societarias, porcentajes y aprobación del escribano.'
-  },
-  {
-    proceso: 'Facturación SIFEN v150',
-    iaAsiste: 'Prepara ítems, valida RUC/DV y estructura el comprobante electrónico.',
+    proceso: 'Facturación Electrónica SIFEN v150',
+    iaAsiste: 'Prepara ítems, valida RUC/DV ante DNIT y estructura el comprobante electrónico.',
     controlTitular: 'Confirmación explícita antes de firmar con .p12 y transmitir a la DNIT.'
   },
   {
-    proceso: 'Papel Oficial CSJ (216 × 330 mm)',
-    iaAsiste: 'Maqueta certificación, concuerda y legalización con márgenes en milímetros.',
-    controlTitular: 'Vista previa A4 y orden de impresión ejecutada solo por el operador.'
+    proceso: 'Pagaré Fácil (3 pasos)',
+    iaAsiste: 'Extrae montos, cuotas, vencimientos y datos del deudor desde texto o borrador.',
+    controlTitular: 'Verificación de C.I./RUC, importe en letras y emisión definitiva manual.'
+  },
+  {
+    proceso: 'Contratos, Escritos y Constitución de S.A.',
+    iaAsiste: 'Autocompleta partes o socios, organiza cláusulas y propone borradores editables.',
+    controlTitular: 'Revisión profesional y aprobación expresa antes de cerrar o compartir.'
+  },
+  {
+    proceso: 'Exportación A4 y Papel Oficial CSJ',
+    iaAsiste: 'Maqueta documentos A4 limpios y plantillas milimétricas (216 × 330 mm).',
+    controlTitular: 'Vista previa obligatoria y orden de impresión ejecutada solo por el operador.'
   }
 ];
 
@@ -92,18 +92,18 @@ export const GobernanzaSection: React.FC<GobernanzaSectionProps> = ({ onStartTri
           <div className="lg:col-span-7 space-y-5">
             <div className="inline-flex items-center gap-2 text-xs font-bold tracking-widest uppercase text-blue-400">
               <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>GOBERNANZA Y CONTROL NOTARIAL</span>
+              <span>GOBERNANZA Y CONTROL OPERATIVO</span>
             </div>
 
             <h2
               id="gobernanza-ia-heading"
               className="text-3xl sm:text-4xl lg:text-[40px] font-black text-white leading-[1.15] tracking-tight text-balance"
             >
-              El 92% ya usa IA, pero solo el 41% la gobierna. Tus expedientes no son un experimento.
+              El 92% ya usa IA, pero solo el 41% la gobierna. Tu empresa o estudio no es un experimento.
             </h2>
 
             <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
-              O.L.G.A. combina automatización inteligente con control estricto: tus datos operan en un entorno aislado y ninguna acción legal o fiscal se ejecuta sin confirmación humana.
+              O.L.G.A. combina automatización inteligente con control estricto: los datos de tu empresa o estudio operan en un entorno aislado y ninguna acción comercial, legal o fiscal se ejecuta sin confirmación humana.
             </p>
           </div>
 
@@ -111,7 +111,7 @@ export const GobernanzaSection: React.FC<GobernanzaSectionProps> = ({ onStartTri
           <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-2xl p-6 space-y-5">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <span className="text-xs font-semibold text-slate-300">
-                Brecha real de gobernanza de IA legal
+                Brecha real de gobernanza de IA empresarial
               </span>
               <span className="text-xs font-mono tabular-nums text-slate-400">
                 Estándar O.L.G.A.
@@ -141,7 +141,7 @@ export const GobernanzaSection: React.FC<GobernanzaSectionProps> = ({ onStartTri
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-white font-semibold">Acciones fiscales/legales con confirmación humana en O.L.G.A.</span>
+                  <span className="text-white font-semibold">Acciones fiscales y documentales con validación humana en O.L.G.A.</span>
                   <span className="font-mono tabular-nums font-bold text-emerald-400">100%</span>
                 </div>
                 <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
@@ -151,7 +151,7 @@ export const GobernanzaSection: React.FC<GobernanzaSectionProps> = ({ onStartTri
             </div>
 
             <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
-              <span>Entorno aislado por cliente</span>
+              <span>Entorno aislado por empresa o estudio</span>
               <span aria-hidden="true">·</span>
               <span>Cero entrenamiento con tus archivos</span>
               <span aria-hidden="true">·</span>
@@ -176,7 +176,7 @@ export const GobernanzaSection: React.FC<GobernanzaSectionProps> = ({ onStartTri
               </h3>
 
               <p className="text-sm text-slate-300 leading-relaxed">
-                Cada escribanía o empresa opera en su propio entorno lógico aislado. Expedientes, pagarés y certificados digitales <code className="font-mono text-xs text-blue-300">.p12</code> nunca se mezclan entre clientes ni se utilizan para entrenar modelos públicos.
+                Cada empresa, estudio profesional o escribanía opera en su propio entorno lógico aislado. Facturas, contratos, pagarés y certificados digitales <code className="font-mono text-xs text-blue-300">.p12</code> nunca se mezclan entre clientes ni se utilizan para entrenar modelos públicos.
               </p>
             </div>
 
@@ -200,13 +200,13 @@ export const GobernanzaSection: React.FC<GobernanzaSectionProps> = ({ onStartTri
               </h3>
 
               <p className="text-sm text-slate-300 leading-relaxed">
-                La IA acelera la extracción de pagarés, el autocompletado de socios en Constitución de S.A. y la organización de escritos, pero <strong className="text-white font-semibold">jamás</strong> transmite a SIFEN, emite un documento ni imprime en papel oficial sin validación explícita del titular.
+                La IA acelera la extracción de pagarés, la redacción de contratos y escritos, el autocompletado de socios y la organización documental, pero <strong className="text-white font-semibold">jamás</strong> transmite a SIFEN, emite un comprobante ni imprime en papel oficial sin validación explícita del titular.
               </p>
             </div>
 
             <div className="pt-4 border-t border-slate-800 flex items-center gap-2 text-xs text-slate-400">
               <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>Borradores auditables · Firma solo bajo orden humana</span>
+              <span>Borradores auditables · Emisión solo bajo orden humana</span>
             </div>
           </article>
 
@@ -224,28 +224,28 @@ export const GobernanzaSection: React.FC<GobernanzaSectionProps> = ({ onStartTri
               </h3>
 
               <p className="text-sm text-slate-300 leading-relaxed">
-                Consultas de RUC bajo demanda, validación silenciosa de registros sin frenar la operativa y bitácora clara de estados y fechas dentro de tu propio panel.
+                Consultas de RUC bajo demanda, validación silenciosa de registros sin frenar la operativa y bitácora clara de estados, cobranzas y fechas dentro del panel de tu empresa o estudio.
               </p>
             </div>
 
             <div className="pt-4 border-t border-slate-800 flex items-center gap-2 text-xs text-slate-400">
               <Layers className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>SIFEN v150 · RUC / DV · Historial de estados</span>
+              <span>SIFEN v150 · RUC / DV · Historial auditable</span>
             </div>
           </article>
         </div>
 
-        {/* Matriz de Control Human-in-the-Loop + Acordeón de Transparencia para UOCs y Escribanías */}
+        {/* Matriz de Control Human-in-the-Loop + Acordeón de Transparencia */}
         <div className="grid lg:grid-cols-12 gap-8 items-start">
           {/* Tabla de Límites de Automatización */}
           <div className="lg:col-span-5 bg-slate-900/60 border border-slate-800 rounded-2xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-white">
-                  Límites claros entre IA y decisión profesional
+                  Límites claros entre IA y decisión humana
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Control auditable diseñado para escribanías, estudios y UOCs.
+                  Control auditable diseñado para empresas, estudios y escribanías.
                 </p>
               </div>
               <KeyRound className="w-4 h-4 text-blue-400 shrink-0" />
@@ -278,15 +278,15 @@ export const GobernanzaSection: React.FC<GobernanzaSectionProps> = ({ onStartTri
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
               <div>
                 <h3 className="text-xl font-bold text-white">
-                  Transparencia técnica para UOCs, Escribanías y Estudios
+                  Transparencia técnica para Empresas, Estudios y Escribanías
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                  Respuestas directas sobre privacidad de datos, certificados SIFEN y control de impresión oficial.
+                  Respuestas directas sobre privacidad de datos, certificados SIFEN v150 y control operativo.
                 </p>
               </div>
               <div className="flex items-center gap-1.5 text-xs text-slate-400 shrink-0">
                 <Printer className="w-3.5 h-3.5 text-slate-400" />
-                <span className="font-mono tabular-nums">CSJ 216×330 mm · A4</span>
+                <span className="font-mono tabular-nums">A4 · CSJ 216×330 mm</span>
               </div>
             </div>
 
@@ -341,7 +341,7 @@ export const GobernanzaSection: React.FC<GobernanzaSectionProps> = ({ onStartTri
                   onClick={() => onStartTrial()}
                   className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-bold rounded-xl transition-colors inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <span>Iniciar prueba gratuita</span>
+                  <span>Entrar a mi Consola</span>
                   <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
               </div>
