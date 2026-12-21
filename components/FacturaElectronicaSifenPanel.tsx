@@ -6,7 +6,6 @@ import {
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { jsPDF } from 'jspdf';
 import {
   AlertCircle,
   Banknote,
@@ -43,6 +42,7 @@ import { Persona, formatDocClean } from '../types';
 
 export const SIFEN_API_BASE = 'https://olga-sifen-api-933976114072.us-central1.run.app';
 export const SIFEN_EMITIR_ENDPOINT = `${SIFEN_API_BASE}/api/sifen/enviar-set-prueba`;
+export const SIFEN_GENERAR_KUDE_PDF_ENDPOINT = `${SIFEN_API_BASE}/api/sifen/generar-kude-pdf`;
 export const DNIT_CONSULTA_BASE = 'https://ekuatia.set.gov.py/consultas/';
 
 export type SifenEstadoCuenta = 'no_activado' | 'pendiente_config' | 'test' | 'prod';
@@ -158,6 +158,10 @@ interface EmisionResultState {
 export interface FacturaElectronicaSifenPanelProps {
   emisorRuc: string;
   emisorNombre: string;
+  emisorDireccion?: string;
+  emisorTelefono?: string;
+  emisorEmail?: string;
+  emisorActividadEconomica?: string;
   targetWorkspaceId: string;
   creatorId: string;
   creatorName: string;
@@ -335,225 +339,13 @@ function extractSifenEmitResponse(raw: any) {
   };
 }
 
-function buildSampleKudePdfBlobUrl(params: {
-  emisorNombre: string;
-  emisorRuc: string;
-  clienteNombre: string;
-  clienteDocumento: string;
-  clienteDireccion: string;
-  items: { descripcion: string; cantidad: number; precioUnitario: number; iva: TasaIvaSifen }[];
-  moneda: MonedaSifen;
-}): string {
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const pageW = 210;
-  const m = 14;
-  const contentW = pageW - m * 2;
-
-  const emisorTitulo = params.emisorNombre.trim() || 'ESTUDIO / EMPRESA EJEMPLO S.A.';
-  const emisorRucStr = params.emisorRuc.trim() || '80000000-0';
-  const clienteTitulo = params.clienteNombre.trim() || 'CLIENTE DE EJEMPLO S.A.';
-  const clienteDocStr = params.clienteDocumento.trim() || '80012345-6';
-  const clienteDirStr = params.clienteDireccion.trim() || 'Asunción, Paraguay';
-  const moneda = params.moneda || 'PYG';
-  const rows =
-    params.items.length > 0 && params.items.some((i) => i.precioUnitario > 0)
-      ? params.items.filter((i) => i.descripcion.trim() && i.precioUnitario > 0)
-      : [
-          {
-            descripcion: 'Honorarios Profesionales y Gestión Documental',
-            cantidad: 1,
-            precioUnitario: 1500000,
-            iva: 10 as TasaIvaSifen,
-          },
-        ];
-
-  const hoy = new Date();
-  const fechaStr = `${String(hoy.getDate()).padStart(2, '0')}/${String(hoy.getMonth() + 1).padStart(2, '0')}/${hoy.getFullYear()}`;
-
-  // Banda superior de muestra (sin validez fiscal)
-  pdf.setFillColor(241, 245, 249);
-  pdf.setDrawColor(203, 213, 225);
-  pdf.roundedRect(m, 10, contentW, 8, 1.5, 1.5, 'FD');
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8);
-  pdf.setTextColor(71, 85, 105);
-  pdf.text(
-    'VISTA PREVIA DE EJEMPLO (KuDE SIFEN) — DOCUMENTO ILUSTRATIVO SIN VALIDEZ FISCAL',
-    pageW / 2,
-    15.2,
-    { align: 'center' }
-  );
-
-  // Encabezado Emisor + Timbrado
-  const topY = 22;
-  const leftW = 112;
-  const rightX = m + leftW + 4;
-  const rightW = contentW - leftW - 4;
-
-  pdf.setDrawColor(148, 163, 184);
-  pdf.setLineWidth(0.35);
-  pdf.roundedRect(m, topY, leftW, 30, 2, 2);
-  pdf.roundedRect(rightX, topY, rightW, 30, 2, 2);
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(12);
-  pdf.setTextColor(15, 23, 42);
-  const emisorLines = pdf.splitTextToSize(emisorTitulo, leftW - 8).slice(0, 2);
-  pdf.text(emisorLines, m + 4, topY + 8);
-
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8.5);
-  pdf.setTextColor(71, 85, 105);
-  pdf.text(`RUC: ${emisorRucStr}`, m + 4, topY + 18);
-  pdf.text('República del Paraguay · Emisión Electrónica SIFEN v150', m + 4, topY + 23.5);
-  pdf.setFontSize(7.5);
-  pdf.text('Generado con O.L.G.A. Facturación Electrónica', m + 4, topY + 27.8);
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8.5);
-  pdf.setTextColor(15, 23, 42);
-  pdf.text('KuDE DE FACTURA ELECTRÓNICA', rightX + rightW / 2, topY + 7, { align: 'center' });
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8);
-  pdf.setTextColor(71, 85, 105);
-  pdf.text('Timbrado Nº: 12559999 (Ejemplo)', rightX + rightW / 2, topY + 13, { align: 'center' });
-  pdf.text(`Fecha Inicio Vigencia: ${fechaStr}`, rightX + rightW / 2, topY + 18, { align: 'center' });
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(10.5);
-  pdf.setTextColor(5, 150, 105);
-  pdf.text('Nº 001-001-0000001', rightX + rightW / 2, topY + 25.5, { align: 'center' });
-
-  // Datos del receptor
-  const cliY = topY + 34;
-  pdf.setDrawColor(203, 213, 225);
-  pdf.roundedRect(m, cliY, contentW, 24, 2, 2);
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8.5);
-  pdf.setTextColor(15, 23, 42);
-  pdf.text(`Fecha de Emisión: ${fechaStr}`, m + 4, cliY + 6.5);
-  pdf.text('Condición de Venta: Contado', m + 95, cliY + 6.5);
-  pdf.text(`Moneda: ${moneda}`, m + 150, cliY + 6.5);
-
-  pdf.setFont('helvetica', 'normal');
-  pdf.setTextColor(51, 65, 85);
-  pdf.text(`Nombre o Razón Social: ${clienteTitulo}`, m + 4, cliY + 13.5);
-  pdf.text(`RUC / C.I. Nº: ${clienteDocStr}`, m + 4, cliY + 19.5);
-  pdf.text(`Dirección: ${clienteDirStr}`, m + 85, cliY + 19.5);
-
-  // Tabla de ítems
-  let tableY = cliY + 29;
-  pdf.setFillColor(15, 23, 42);
-  pdf.rect(m, tableY, contentW, 8, 'F');
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8);
-  pdf.setTextColor(255, 255, 255);
-  pdf.text('Descripción', m + 3, tableY + 5.3);
-  pdf.text('Cant.', m + 96, tableY + 5.3, { align: 'right' });
-  pdf.text('Precio Unit.', m + 125, tableY + 5.3, { align: 'right' });
-  pdf.text('Exenta', m + 144, tableY + 5.3, { align: 'right' });
-  pdf.text('5%', m + 162, tableY + 5.3, { align: 'right' });
-  pdf.text('10%', m + contentW - 3, tableY + 5.3, { align: 'right' });
-
-  tableY += 8;
-  let subExenta = 0;
-  let sub5 = 0;
-  let sub10 = 0;
-
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8.2);
-  rows.forEach((it, idx) => {
-    const qty = it.cantidad > 0 ? it.cantidad : 1;
-    const sub = qty * it.precioUnitario;
-    if (it.iva === 0) subExenta += sub;
-    else if (it.iva === 5) sub5 += sub;
-    else sub10 += sub;
-
-    const descLines = pdf.splitTextToSize(it.descripcion, 84).slice(0, 2);
-    const rowH = Math.max(8.5, descLines.length * 4.5 + 3);
-    if (idx % 2 === 1) {
-      pdf.setFillColor(248, 250, 252);
-      pdf.rect(m, tableY, contentW, rowH, 'F');
-    }
-    pdf.setDrawColor(226, 232, 240);
-    pdf.rect(m, tableY, contentW, rowH);
-
-    pdf.setTextColor(15, 23, 42);
-    pdf.text(descLines, m + 3, tableY + 5.2);
-    pdf.text(String(qty), m + 96, tableY + 5.2, { align: 'right' });
-    pdf.text(formatGs(it.precioUnitario, moneda), m + 125, tableY + 5.2, { align: 'right' });
-    pdf.text(it.iva === 0 ? formatGs(sub, moneda) : '0', m + 144, tableY + 5.2, { align: 'right' });
-    pdf.text(it.iva === 5 ? formatGs(sub, moneda) : '0', m + 162, tableY + 5.2, { align: 'right' });
-    pdf.text(it.iva === 10 ? formatGs(sub, moneda) : '0', m + contentW - 3, tableY + 5.2, { align: 'right' });
-    tableY += rowH;
-  });
-
-  const totalGeneral = subExenta + sub5 + sub10;
-  const iva5 = Math.round(sub5 / 21);
-  const iva10 = Math.round(sub10 / 11);
-  const totalIva = iva5 + iva10;
-
-  // Totales
-  const totY = tableY + 4;
-  pdf.setFillColor(248, 250, 252);
-  pdf.setDrawColor(203, 213, 225);
-  pdf.roundedRect(m, totY, contentW, 24, 1.5, 1.5, 'FD');
-
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8.5);
-  pdf.setTextColor(51, 65, 85);
-  pdf.text(`Subtotal Exenta: ${formatGs(subExenta, moneda)}`, m + 4, totY + 6.5);
-  pdf.text(`Subtotal 5%: ${formatGs(sub5, moneda)}`, m + 65, totY + 6.5);
-  pdf.text(`Subtotal 10%: ${formatGs(sub10, moneda)}`, m + 125, totY + 6.5);
-
-  pdf.text(`Liquidación IVA 5%: ${formatGs(iva5, moneda)}`, m + 4, totY + 13);
-  pdf.text(`IVA 10%: ${formatGs(iva10, moneda)}`, m + 65, totY + 13);
-  pdf.text(`Total IVA: ${formatGs(totalIva, moneda)}`, m + 125, totY + 13);
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(11);
-  pdf.setTextColor(15, 23, 42);
-  pdf.text(`TOTAL A PAGAR: ${formatGs(totalGeneral, moneda)}`, m + contentW - 4, totY + 20.5, { align: 'right' });
-
-  // Bloque QR oficial simulado + CDC de ejemplo
-  const qrY = totY + 30;
-  pdf.setDrawColor(148, 163, 184);
-  pdf.roundedRect(m, qrY, contentW, 34, 2, 2);
-
-  // Cuadro QR representativo
-  const qrX = m + 5;
-  const qrTop = qrY + 5;
-  const qrSize = 24;
-  pdf.setDrawColor(15, 23, 42);
-  pdf.setLineWidth(0.5);
-  pdf.rect(qrX, qrTop, qrSize, qrSize);
-  pdf.setFillColor(15, 23, 42);
-  pdf.rect(qrX + 2, qrTop + 2, 6, 6, 'F');
-  pdf.rect(qrX + 16, qrTop + 2, 6, 6, 'F');
-  pdf.rect(qrX + 2, qrTop + 16, 6, 6, 'F');
-  pdf.rect(qrX + 10, qrTop + 10, 4, 4, 'F');
-  pdf.rect(qrX + 16, qrTop + 16, 4, 4, 'F');
-  pdf.rect(qrX + 10, qrTop + 18, 3, 3, 'F');
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8.5);
-  pdf.setTextColor(15, 23, 42);
-  pdf.text('Consulte la validez de esta Factura Electrónica en ekuatia.set.gov.py/consultas', qrX + 30, qrTop + 6);
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8);
-  pdf.setTextColor(71, 85, 105);
-  pdf.text('CDC (Ejemplo): 01800000000001001000000122026010110000000001', qrX + 30, qrTop + 12.5);
-  pdf.text('Firma Digital: Certificado Digital CODE100 (Paraguay)', qrX + 30, qrTop + 18);
-  pdf.setFont('helvetica', 'bold');
-  pdf.setTextColor(180, 83, 9);
-  pdf.text('EJEMPLO DE DISEÑO EJECUTIVO O.L.G.A. — SIN VALIDEZ FISCAL', qrX + 30, qrTop + 23.5);
-
-  const blob = pdf.output('blob');
-  return URL.createObjectURL(blob);
-}
-
 export const FacturaElectronicaSifenPanel: React.FC<FacturaElectronicaSifenPanelProps> = ({
   emisorRuc,
   emisorNombre,
+  emisorDireccion = '',
+  emisorTelefono = '',
+  emisorEmail = '',
+  emisorActividadEconomica = '',
   targetWorkspaceId,
   creatorId,
   creatorName,
@@ -602,6 +394,7 @@ export const FacturaElectronicaSifenPanel: React.FC<FacturaElectronicaSifenPanel
   // Vista previa de ejemplo para el softblock comercial ('no_activado')
   const [generandoEjemploPdf, setGenerandoEjemploPdf] = useState(false);
   const [ejemploPdfUrl, setEjemploPdfUrl] = useState<string | null>(null);
+  const [ejemploPdfError, setEjemploPdfError] = useState<string | null>(null);
   const ejemploPdfUrlRef = useRef<string | null>(null);
 
   const limpiarPdfBlobUrl = () => {
@@ -1024,112 +817,163 @@ export const FacturaElectronicaSifenPanel: React.FC<FacturaElectronicaSifenPanel
   const handleVerEjemploPdf = async () => {
     if (generandoEjemploPdf) return;
     setGenerandoEjemploPdf(true);
+    setEjemploPdfError(null);
     limpiarEjemploPdfUrl();
 
-    const sampleItems =
-      items.some((it) => it.descripcion.trim() && it.precioUnitario > 0)
-        ? items.filter((it) => it.descripcion.trim() && it.precioUnitario > 0)
-        : [
-            {
-              id: 'sample-1',
-              codigo: 'HON-001',
-              descripcion: 'Honorarios Profesionales y Gestión Documental',
-              cantidad: 1,
-              precioUnitario: 1500000,
-              iva: 10 as TasaIvaSifen,
-            },
-          ];
+    const nowIso = new Date().toISOString();
+    const emisorNombreFinal = emisorNombre.trim() || 'MI ESTUDIO / EMPRESA';
+    const emisorRucFinal = emisorRuc.trim() || '80000000-0';
+    const emisorDirFinal = emisorDireccion.trim() || 'Asunción, Paraguay';
+    const emisorTelFinal = emisorTelefono.trim() || '021-000000';
+    const emisorEmailFinal = emisorEmail.trim() || 'contacto@miestudio.com.py';
+    const emisorActividadFinal =
+      emisorActividadEconomica.trim() || '69108 - Actividades notariales';
 
-    const sampleClienteNombre = clienteNombre.trim() || 'CLIENTE DE EJEMPLO S.A.';
-    const sampleClienteDoc = clienteDocumento.trim() || '80012345-6';
-    const sampleClienteDir = clienteDireccion.trim() || 'Asunción, Paraguay';
+    const kudeData = {
+      cdc: '01800943821001001000000122026122110000000001',
+      tipoDocumento: 'Factura Electrónica',
+      timbradoNumero: '12559999',
+      timbradoFecha: '2026-12-01',
+      establecimiento: '001',
+      puntoExpedicion: '001',
+      numeroDocumento: '0000001',
+      fechaEmision: nowIso,
+      condicionVenta: 'Contado',
+      moneda: 'PYG',
+      emisor: {
+        ruc: emisorRucFinal,
+        razonSocial: emisorNombreFinal,
+        nombreFantasia: emisorNombreFinal,
+        direccion: emisorDirFinal,
+        telefono: emisorTelFinal,
+        email: emisorEmailFinal,
+        correo: emisorEmailFinal,
+        actividadEconomica: emisorActividadFinal,
+      },
+      receptor: {
+        ruc: '80012345-6',
+        razonSocial: 'CLIENTE DE EJEMPLO S.A.',
+        direccion: 'Avda. España 500, Asunción',
+        telefono: '021-600000',
+      },
+      items: [
+        {
+          codigo: 'HON-001',
+          descripcion: 'Honorarios profesionales por escrituración pública',
+          unidadMedida: 'UNI',
+          cantidad: 1,
+          precioUnitario: 1500000,
+          descuento: 0,
+          iva: 10,
+          tasaIva: 10,
+          subtotalExento: 0,
+          subtotal5: 0,
+          subtotal10: 1500000,
+          subtotal: 1500000,
+        },
+        {
+          codigo: 'CERT-002',
+          descripcion: 'Certificación de firmas y gestión documental',
+          unidadMedida: 'UNI',
+          cantidad: 1,
+          precioUnitario: 150000,
+          descuento: 0,
+          iva: 10,
+          tasaIva: 10,
+          subtotalExento: 0,
+          subtotal5: 0,
+          subtotal10: 150000,
+          subtotal: 150000,
+        },
+      ],
+      totales: {
+        subtotalExento: 0,
+        subtotal5: 0,
+        subtotal10: 1650000,
+        totalIva5: 0,
+        totalIva10: 150000,
+        totalIva: 150000,
+        totalGeneral: 1650000,
+        totalEnLetras: 'UN MILLON SEISCIENTOS CINCUENTA MIL GUARANIES',
+      },
+      datosAprobacion: {
+        numeroProtocolo: 'EJEMPLO',
+        dProtAut: 'EJEMPLO',
+        fechaAutorizacion: nowIso,
+        estado: 'Vista Previa de Ejemplo (Sin validez fiscal)',
+      },
+      qr: {
+        url: 'https://ekuatia.set.gov.py/consultas-test/qr?nVersion=150&Id=01800943821001001000000122026122110000000001',
+        idCSC: '0001',
+      },
+    };
 
     try {
-      // Si el emisor ya tiene RUC cargado, intentamos obtener la vista previa KuDE mock real primero
-      const rucEmisorLimpio = emisorRuc.trim();
-      if (rucEmisorLimpio) {
-        const totalSample = sampleItems.reduce((acc, it) => acc + it.cantidad * it.precioUnitario, 0);
-        const esContribuyente = sampleClienteDoc.includes('-');
-        const docNum = sampleClienteDoc.split('-')[0].replace(/[^\d]/g, '') || '80012345';
+      const response = await fetch(SIFEN_GENERAR_KUDE_PDF_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kudeData }),
+      });
 
+      const contentType = response.headers.get('content-type') || '';
+
+      if (response.ok && contentType.includes('application/pdf')) {
+        const pdfBlob = await response.blob();
+        const directUrl = URL.createObjectURL(pdfBlob);
+        ejemploPdfUrlRef.current = directUrl;
+        setEjemploPdfUrl(directUrl);
         try {
-          const response = await fetch(SIFEN_EMITIR_ENDPOINT, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ruc: rucEmisorLimpio,
-              mockResponse: true,
-              data: {
-                moneda,
-                condicion: {
-                  tipo: 1,
-                  entregas: [{ tipo: 1, monto: String(totalSample), moneda }],
-                },
-                cliente: {
-                  contribuyente: esContribuyente,
-                  ...(esContribuyente ? { ruc: sampleClienteDoc } : {}),
-                  documentoTipo: 1,
-                  documentoNumero: docNum,
-                  razonSocial: sampleClienteNombre,
-                  direccion: sampleClienteDir,
-                  telefono: clienteTelefono.trim(),
-                  email: clienteEmail.trim(),
-                },
-                items: sampleItems.map((it, idx) => ({
-                  codigo: it.codigo || `ITEM-${String(idx + 1).padStart(3, '0')}`,
-                  descripcion: it.descripcion,
-                  unidadMedida: 77,
-                  cantidad: it.cantidad,
-                  precioUnitario: it.precioUnitario,
-                  ivaTipo: it.iva === 0 ? 3 : 1,
-                  ivaBase: it.iva === 0 ? 0 : 100,
-                  iva: it.iva,
-                })),
-              },
-            }),
-          });
-          if (response.ok) {
-            const contentType = response.headers.get('content-type') || '';
-            const rawPayload = contentType.includes('application/json')
-              ? await response.json()
-              : await response.text();
-            const parsed = extractSifenEmitResponse(rawPayload);
-            if (parsed.pdfBase64) {
-              const apiBlobUrl = base64ToPdfBlobUrl(parsed.pdfBase64);
-              if (apiBlobUrl) {
-                ejemploPdfUrlRef.current = apiBlobUrl;
-                setEjemploPdfUrl(apiBlobUrl);
-                try {
-                  window.open(apiBlobUrl, '_blank', 'noopener,noreferrer');
-                } catch {
-                  // El usuario podrá abrirlo o descargarlo desde la barra compacta
-                }
-                return;
-              }
-            }
-          }
+          window.open(directUrl, '_blank', 'noopener,noreferrer');
         } catch {
-          // Continuamos con generación local del PDF KuDE de ejemplo
+          // El usuario podrá abrirlo o descargarlo desde la barra compacta
         }
+        return;
       }
 
-      // Generación local inmediata del KuDE de ejemplo (garantiza que siempre funcione sin credenciales SIFEN)
-      const localUrl = buildSampleKudePdfBlobUrl({
-        emisorNombre,
-        emisorRuc,
-        clienteNombre: sampleClienteNombre,
-        clienteDocumento: sampleClienteDoc,
-        clienteDireccion: sampleClienteDir,
-        items: sampleItems,
-        moneda,
-      });
-      ejemploPdfUrlRef.current = localUrl;
-      setEjemploPdfUrl(localUrl);
+      const rawPayload = contentType.includes('application/json')
+        ? await response.json()
+        : await response.text();
+
+      if (!response.ok) {
+        const errMsg =
+          typeof rawPayload === 'object' && rawPayload
+            ? rawPayload.mensaje || rawPayload.error || rawPayload.errorDetalle
+            : '';
+        setEjemploPdfError(
+          errMsg || `No se pudo generar la vista previa desde la API (HTTP ${response.status}).`
+        );
+        return;
+      }
+
+      const parsed = extractSifenEmitResponse(rawPayload);
+      const base64Pdf =
+        parsed.pdfBase64 ||
+        (typeof rawPayload === 'object' && rawPayload
+          ? String(rawPayload.pdf_base64 || rawPayload.pdfBase64 || rawPayload.data?.pdf_base64 || '').trim()
+          : '');
+
+      if (!base64Pdf) {
+        setEjemploPdfError('La API respondió sin el archivo pdf_base64. Intentá nuevamente en unos segundos.');
+        return;
+      }
+
+      const apiBlobUrl = base64ToPdfBlobUrl(base64Pdf);
+      if (!apiBlobUrl) {
+        setEjemploPdfError('No se pudo procesar el PDF devuelto por el servidor.');
+        return;
+      }
+
+      ejemploPdfUrlRef.current = apiBlobUrl;
+      setEjemploPdfUrl(apiBlobUrl);
       try {
-        window.open(localUrl, '_blank', 'noopener,noreferrer');
+        window.open(apiBlobUrl, '_blank', 'noopener,noreferrer');
       } catch {
         // El usuario podrá abrirlo o descargarlo desde la barra compacta
       }
+    } catch (err: any) {
+      setEjemploPdfError(
+        err?.message || 'Error de conexión al generar la vista previa PDF en olga-sifen-api.'
+      );
     } finally {
       setGenerandoEjemploPdf(false);
     }
@@ -1513,6 +1357,13 @@ export const FacturaElectronicaSifenPanel: React.FC<FacturaElectronicaSifenPanel
                 )}
               </button>
             </div>
+
+            {ejemploPdfError && (
+              <div className="p-3 rounded-xl border border-red-200 dark:border-red-500/35 bg-red-50 dark:bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{ejemploPdfError}</span>
+              </div>
+            )}
 
             {ejemploPdfUrl && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-500/10">

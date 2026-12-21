@@ -1974,8 +1974,8 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     perfilCopy.etiquetaRegistro,
   ]);
 
-  // 2. Estado de datos Firestore y pestaña activa (Factura Electrónica SIFEN / Recibo de Dinero)
-  const [activeSubTab, setActiveSubTab] = useState<'factura_sifen' | 'recibo'>('factura_sifen');
+  // 2. Estado de datos Firestore y pestaña activa (Recibo de Dinero por defecto / Factura Electrónica SIFEN)
+  const [activeSubTab, setActiveSubTab] = useState<'factura_sifen' | 'recibo'>('recibo');
   const [recibos, setRecibos] = useState<ReciboOlga[]>([]);
   const [loadingRecibos, setLoadingRecibos] = useState<boolean>(true);
   const [recibosError, setRecibosError] = useState<string | null>(null);
@@ -3869,7 +3869,7 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
   return (
     <div className="space-y-6 text-slate-900 dark:text-slate-100">
       {/* Cabecera del Módulo */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-slate-900 dark:bg-slate-800 text-white flex items-center justify-center shrink-0">
@@ -3877,7 +3877,7 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
             </div>
             <div>
               <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                Facturación y Cobranzas
+                Cobranzas y Recibos
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {perfilCopy.subtitulo}
@@ -3913,95 +3913,121 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
         </div>
       </div>
 
-      {/* Franja de KPIs limpios */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Cobrado este mes</p>
-          <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {formatMontoConSimbolo(kpis.mesPorMoneda.PYG, 'PYG')}
-          </p>
-          {formatSubMonedas(kpis.mesPorMoneda) && (
-            <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1">
-              {formatSubMonedas(kpis.mesPorMoneda)}
-            </p>
-          )}
-        </div>
-        <div className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total cobrado emitido</p>
-          <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {formatMontoConSimbolo(kpis.totalPorMoneda.PYG, 'PYG')}
-          </p>
-          {formatSubMonedas(kpis.totalPorMoneda) && (
-            <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1">
-              {formatSubMonedas(kpis.totalPorMoneda)}
-            </p>
-          )}
-        </div>
-        <div className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Recibos vigentes</p>
-          <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {kpis.emitidosCount}
-          </p>
-        </div>
-        <div className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Saldos pendientes registrados</p>
-          <p className="text-xl font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-1.5">
-            {formatMontoConSimbolo(kpis.saldoPorMoneda.PYG, 'PYG')}
-          </p>
-          {formatSubMonedas(kpis.saldoPorMoneda) && (
-            <p className="text-[11px] font-mono tabular-nums text-amber-700/80 dark:text-amber-400/80 mt-1">
-              {formatSubMonedas(kpis.saldoPorMoneda)}
-            </p>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            setFiltroTipoHistorial('pendientes_facturar');
-            setFiltroEstado('emitido');
-            historialSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }}
-          className={`col-span-2 lg:col-span-1 text-left rounded-xl p-4 border transition-colors cursor-pointer ${
-            kpis.recibosSinFacturaCount > 0
-              ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-500/45 hover:bg-amber-100/70 dark:hover:bg-amber-500/20'
-              : 'bg-white dark:bg-[#121824] border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-          }`}
-          title="Ver recibos pendientes de facturar en SIFEN"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <p
-              className={`text-xs font-semibold ${
-                kpis.recibosSinFacturaCount > 0
-                  ? 'text-amber-900 dark:text-amber-200'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              Recibos sin factura
-            </p>
-            {kpis.recibosSinFacturaCount > 0 && (
-              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+      {/* Franja compacta de KPIs en una sola grilla horizontal equilibrada */}
+      {(() => {
+        const mostrarKpiSinFactura =
+          kpis.recibosSinFacturaCount > 0 || effectiveSifenEstado === 'prod';
+        return (
+          <div
+            className={`grid grid-cols-2 ${
+              mostrarKpiSinFactura ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+            } gap-2.5`}
+          >
+            <div className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                Cobrado este mes
+              </p>
+              <p className="text-base sm:text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5 leading-tight">
+                {formatMontoConSimbolo(kpis.mesPorMoneda.PYG, 'PYG')}
+              </p>
+              {formatSubMonedas(kpis.mesPorMoneda) && (
+                <p className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  {formatSubMonedas(kpis.mesPorMoneda)}
+                </p>
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                Total cobrado emitido
+              </p>
+              <p className="text-base sm:text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5 leading-tight">
+                {formatMontoConSimbolo(kpis.totalPorMoneda.PYG, 'PYG')}
+              </p>
+              {formatSubMonedas(kpis.totalPorMoneda) && (
+                <p className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  {formatSubMonedas(kpis.totalPorMoneda)}
+                </p>
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                Recibos vigentes
+              </p>
+              <p className="text-base sm:text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5 leading-tight">
+                {kpis.emitidosCount}
+              </p>
+            </div>
+
+            <div className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                Saldos pendientes
+              </p>
+              <p className="text-base sm:text-lg font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-0.5 leading-tight">
+                {formatMontoConSimbolo(kpis.saldoPorMoneda.PYG, 'PYG')}
+              </p>
+              {formatSubMonedas(kpis.saldoPorMoneda) && (
+                <p className="text-[10px] font-mono tabular-nums text-amber-700/80 dark:text-amber-400/80 mt-0.5 truncate">
+                  {formatSubMonedas(kpis.saldoPorMoneda)}
+                </p>
+              )}
+            </div>
+
+            {mostrarKpiSinFactura && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFiltroTipoHistorial('pendientes_facturar');
+                  setFiltroEstado('emitido');
+                  historialSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className={`col-span-2 lg:col-span-1 text-left rounded-xl px-3.5 py-2.5 border transition-colors cursor-pointer ${
+                  kpis.recibosSinFacturaCount > 0
+                    ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-500/45 hover:bg-amber-100/70 dark:hover:bg-amber-500/20'
+                    : 'bg-white dark:bg-[#121824] border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                }`}
+                title="Ver recibos pendientes de facturar en SIFEN"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <p
+                    className={`text-[11px] font-semibold truncate ${
+                      kpis.recibosSinFacturaCount > 0
+                        ? 'text-amber-900 dark:text-amber-200'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Recibos sin factura
+                  </p>
+                  {kpis.recibosSinFacturaCount > 0 && (
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  )}
+                </div>
+                <div className="flex items-baseline justify-between gap-2 mt-0.5">
+                  <p
+                    className={`text-base sm:text-lg font-bold font-mono tabular-nums leading-tight ${
+                      kpis.recibosSinFacturaCount > 0
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
+                    {kpis.recibosSinFacturaCount}
+                  </p>
+                  <span
+                    className={`text-[10px] truncate ${
+                      kpis.recibosSinFacturaCount > 0
+                        ? 'text-amber-800/90 dark:text-amber-300/90 font-medium'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {kpis.recibosSinFacturaCount > 0 ? 'Ver pendientes' : 'Conciliados'}
+                  </span>
+                </div>
+              </button>
             )}
           </div>
-          <p
-            className={`text-xl font-bold font-mono tabular-nums mt-1.5 ${
-              kpis.recibosSinFacturaCount > 0
-                ? 'text-amber-700 dark:text-amber-300'
-                : 'text-slate-900 dark:text-white'
-            }`}
-          >
-            {kpis.recibosSinFacturaCount}
-          </p>
-          <p
-            className={`text-[11px] mt-1 ${
-              kpis.recibosSinFacturaCount > 0
-                ? 'text-amber-800/90 dark:text-amber-300/90 font-medium'
-                : 'text-slate-400 dark:text-slate-500'
-            }`}
-          >
-            {kpis.recibosSinFacturaCount > 0 ? 'Clic para facturar pendientes' : 'Todos conciliados'}
-          </p>
-        </button>
-      </div>
+        );
+      })()}
 
       {/* Banner de recibo recién emitido */}
       {ultimoReciboEmitido && formFeedback?.tipo === 'ok' && (
@@ -4072,7 +4098,7 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
         </div>
       )}
 
-      {/* Selector de Pestañas Principal: Factura Electrónica (SIFEN) / Recibo de Dinero */}
+      {/* Selector de Pestañas Principal: Recibo de Dinero (protagonista) / Factura Electrónica (SIFEN) */}
       <div
         ref={formTopRef}
         className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-3"
@@ -4085,54 +4111,42 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={activeSubTab === 'factura_sifen'}
-            onClick={() => setActiveSubTab('factura_sifen')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-              activeSubTab === 'factura_sifen'
-                ? 'bg-slate-900 text-white dark:bg-emerald-600 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            aria-selected={activeSubTab === 'recibo'}
+            onClick={() => setActiveSubTab('recibo')}
+            className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'recibo'
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Factura Electrónica (SIFEN)</span>
-            {effectiveSifenEstado === 'no_activado' && (
-              <span
-                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide ${
-                  activeSubTab === 'factura_sifen'
-                    ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/40'
-                    : 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
-                }`}
-              >
-                Activar
-              </span>
-            )}
-            {(effectiveSifenEstado === 'pendiente_config' ||
-              (effectiveSifenEstado === 'test' && !isSuperAdmin)) && (
-              <span
-                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide ${
-                  activeSubTab === 'factura_sifen'
-                    ? 'bg-amber-400/25 text-amber-100 border border-amber-300/40'
-                    : 'bg-amber-100 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30'
-                }`}
-              >
-                En pruebas
-              </span>
-            )}
+            <Receipt className="w-3.5 h-3.5" />
+            <span>Recibo de Dinero</span>
           </button>
 
           <button
             type="button"
             role="tab"
-            aria-selected={activeSubTab === 'recibo'}
-            onClick={() => setActiveSubTab('recibo')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-              activeSubTab === 'recibo'
-                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs'
+            aria-selected={activeSubTab === 'factura_sifen'}
+            onClick={() => setActiveSubTab('factura_sifen')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'factura_sifen'
+                ? 'bg-slate-900 text-white dark:bg-emerald-600 dark:text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Receipt className="w-3.5 h-3.5" />
-            <span>Recibo de Dinero</span>
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Factura Electrónica (SIFEN)</span>
+            {effectiveSifenEstado !== 'prod' && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold tracking-wide ${
+                  activeSubTab === 'factura_sifen'
+                    ? 'bg-white/15 text-white border border-white/25'
+                    : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-300/60 dark:border-slate-700'
+                }`}
+              >
+                Activar
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -4167,11 +4181,19 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
         </div>
       )}
 
-      {/* Pestaña 1: Factura Electrónica (SIFEN) */}
+      {/* Pestaña 2: Factura Electrónica (SIFEN) */}
       {activeSubTab === 'factura_sifen' && (
         <FacturaElectronicaSifenPanel
           emisorRuc={emisorRucSifen}
           emisorNombre={membreteWorkspace.nombre}
+          emisorDireccion={membreteWorkspace.direccion}
+          emisorTelefono={membreteWorkspace.telefono}
+          emisorEmail={membreteWorkspace.email}
+          emisorActividadEconomica={String(
+            workspaceData?.actividadEconomica ||
+              effectiveProfile?.actividadEconomica ||
+              ''
+          ).trim()}
           targetWorkspaceId={targetWorkspaceId}
           creatorId={effectiveUser?.uid || auth?.currentUser?.uid || ''}
           creatorName={
