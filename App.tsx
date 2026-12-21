@@ -47,6 +47,7 @@ import { NotificationBell } from './components/NotificationBell';
 import { RegistroOperador } from './components/RegistroOperador';
 import { EditorNotarialOficial } from './components/EditorNotarialOficial';
 import { ModuloPresupuestos } from './components/ModuloPresupuestos';
+import { PresupuestoToCobranzasPayload } from './types/presupuesto';
 import { Sidebar } from './components/Sidebar';
 import { WhatsAppTab } from './components/WhatsAppTab';
 import { ExpedientesTab } from './components/ExpedientesTab';
@@ -858,6 +859,7 @@ const ConsolaApp: React.FC<{ forceAdmin?: boolean }> = ({ forceAdmin = false }) 
 
   // UI Active tabs
   const [activeTab, setActiveTab] = useState<'tablero' | 'pagares' | 'cobranzas' | 'personas' | 'escritos' | 'config' | 'chat' | 'monitor' | 'planes' | 'pagos' | 'soporte' | 'cuenta' | 'lienzo' | 'facturacion' | 'onboarding-sifen' | 'whatsapp' | 'expedientes' | 'cotizador' | 'contratos_uoc' | 'licitaciones-dncp'>(forceAdmin ? 'monitor' : 'tablero');
+  const [presupuestoCobranzasPrefill, setPresupuestoCobranzasPrefill] = useState<PresupuestoToCobranzasPayload | null>(null);
 
   useEffect(() => {
     if (isCheckingProfile || !currentUser) return;
@@ -2846,6 +2848,9 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                 logoInstitucional={logoInstitucional}
                 canUseWhatsApp={canUseWhatsApp}
                 esPlanFull={esPlanFull}
+                isSuperAdmin={isStrictSuperAdmin || isActualAdminUser}
+                presupuestoPrefill={presupuestoCobranzasPrefill}
+                onConsumePresupuestoPrefill={() => setPresupuestoCobranzasPrefill(null)}
               />
             )}
 
@@ -3002,6 +3007,11 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                   telefonoEscribania={(customBranding as any)?.telefono || userData?.telefono || config.escribania.telefono || ''}
                   esPlanFull={esPlanFull}
                   canUseWhatsApp={canUseWhatsApp}
+                  isSuperAdmin={isStrictSuperAdmin || isActualAdminUser}
+                  onEnviarACobranzas={(payload) => {
+                    setPresupuestoCobranzasPrefill(payload);
+                    setActiveTab('cobranzas');
+                  }}
                 />
               ) : (
                 <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center max-w-lg mx-auto mt-12 shadow-2xl">

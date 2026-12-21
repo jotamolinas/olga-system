@@ -33,6 +33,8 @@ import {
   MicOff,
   Download,
   FilePlus2,
+  ShieldCheck,
+  Receipt,
 } from 'lucide-react';
 import {
   EncabezadoFacturaPresupuesto,
@@ -45,6 +47,9 @@ import {
   CategoriaServicioNotarial,
   TipoDescuentoHonorarios,
   MembreteEscribaniaConfig,
+  PresupuestoToCobranzasPayload,
+  PresupuestoToFacturaSifenPayload,
+  PresupuestoToReciboTasasPayload,
   ENCABEZADO_INICIAL,
   ITEMS_TASAS_REEMBOLSO_BASE,
   ITEMS_SERVICIOS_HONORARIOS_BASE,
@@ -69,6 +74,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from '../services/auth';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { WhatsAppSendModal } from './WhatsAppSendModal';
+import { SifenEstadoCuenta, normalizeSifenEstado } from './FacturaElectronicaSifenPanel';
 import { generatePresupuestoPdfBase64, downloadPdfFromBase64 } from '../services/pdfExport';
 
 const limpiarParaFirestore = (valor: any): any => {
@@ -106,6 +112,7 @@ interface ModuloPresupuestosProps {
   userId?: string;
   userProfile?: any;
   onIrAConfiguracion?: () => void;
+  onEnviarACobranzas?: (payload: PresupuestoToCobranzasPayload) => void;
   escribaniaNombre?: string;
   registroNotarial?: string;
   rucEscribania?: string;
@@ -113,6 +120,8 @@ interface ModuloPresupuestosProps {
   telefonoEscribania?: string;
   esPlanFull?: boolean;
   canUseWhatsApp?: boolean;
+  isSuperAdmin?: boolean;
+  sifenEstadoOverride?: SifenEstadoCuenta | null;
 }
 
 export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
@@ -120,6 +129,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
   userId,
   userProfile,
   onIrAConfiguracion,
+  onEnviarACobranzas,
   escribaniaNombre = '',
   registroNotarial = '',
   rucEscribania = '',
@@ -127,6 +137,8 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
   telefonoEscribania = '',
   esPlanFull,
   canUseWhatsApp,
+  isSuperAdmin = false,
+  sifenEstadoOverride = null,
 }) => {
   const planUsuario = String(userProfile?.planActual || userProfile?.plan || '').toLowerCase().trim();
   const esFull = esPlanFull !== undefined ? esPlanFull : planUsuario.includes('full');
@@ -157,6 +169,10 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
 
   const { workspaceId: resolvedWorkspaceId, workspaceData } = useWorkspace(auth?.currentUser || userProfile, userProfile);
   const effectiveWorkspaceId = resolvedWorkspaceId || authUid || (userId && userId !== 'default' ? userId : '');
+  const sifenEstadoActual: SifenEstadoCuenta =
+    sifenEstadoOverride || normalizeSifenEstado(workspaceData?.sifenEstado ?? userProfile?.sifenEstado);
+  const sifenEnPruebasCliente =
+    sifenEstadoActual === 'pendiente_config' || (sifenEstadoActual === 'test' && !isSuperAdmin);
 
   const VALORES_FICTICIOS_MEMBRETE = new Set([
     'escribanía notarial titular',
@@ -1055,6 +1071,209 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     servicios,
     !esAbogado ? { tipo: descuentoTipo, valor: descuentoValor } : undefined
   );
+
+  // ============================================================================
+  // Accesos directos hacia Facturación y Cobranzas (sin lógica SIFEN aquí)
+  // ============================================================================
+  const mapIvaPresupuestoASifen = (tipoIva?: string): 10 | 5 | 0 => {
+    if (tipoIva === 'exenta') return 0;
+    if (tipoIva === '5') return 5;
+    return 10;
+  };
+
+  const construirPayloadFacturaHonorarios = (origen: {
+    numeroComprobante?: string;
+    conceptoGeneral?: string;
+    condicionVenta?: CondicionVenta;
+    clienteNombre?: string;
+    clienteRucCI?: string;
+    clienteDireccion?: string;
+    clienteTelefono?: string;
+    clienteEmail?: string;
+    servicios: ItemServicioHonorario[];
+    descuentoTipo?: TipoDescuentoHonorarios;
+    descuentoValor?: number;
+  }): PresupuestoToFacturaSifenPayload => {
+    const listaServicios = Array.isArray(origen.servicios) ? origen.servicios : [];
+    const liqServicios = calcularLiquidacionPresupuesto(
+      [],
+      listaServicios,
+      !esAbogado && origen.descuentoValor && origen.descuentoValor > 0
+        ? {
+            tipo: origen.descuentoTipo === 'monto' ? 'monto' : 'porcentaje',
+            valor: Number(origen.descuentoValor) || 0,
+          }
+        : undefined
+    );
+    const aplicarFactorDescuento =
+      liqServicios.descuentoAplicado > 0 && liqServicios.subtotalHonorariosBruto > 0
+        ? liqServicios.honorariosNetos / liqServicios.subtotalHonorariosBruto
+        : 1;
+
+    const itemsGravados = listaServicios
+      .filter((s) => s && s.activo && (Number(s.cantidad) || 1) * (Number(s.precioUnitario) || 0) > 0)
+      .map((s, idx) => {
+        const cant = Math.max(1, Number(s.cantidad) || 1);
+        const precioBase = Math.max(0, Number(s.precioUnitario) || 0);
+        const esHon = esItemHonorarioProfesional(s);
+        const precioFinal =
+          esHon && aplicarFactorDescuento < 1
+            ? Math.round(precioBase * aplicarFactorDescuento)
+            : Math.round(precioBase);
+        return {
+          codigo: (s.codigoConcepto || `HON-${String(idx + 1).padStart(3, '0')}`).trim(),
+          descripcion: String(s.descripcion || 'Honorarios Profesionales').trim(),
+          cantidad: cant,
+          precioUnitario: precioFinal,
+          iva: mapIvaPresupuestoASifen(s.tipoIva),
+        };
+      });
+
+    return {
+      modo: 'factura_sifen',
+      key: `pres-fac-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      presupuestoNumero: String(origen.numeroComprobante || '').trim(),
+      presupuestoConcepto: String(origen.conceptoGeneral || '').trim(),
+      cliente: {
+        rucCi: String(origen.clienteRucCI || '').trim(),
+        razonSocial: String(origen.clienteNombre || '').trim(),
+        direccion: String(origen.clienteDireccion || '').trim(),
+        telefono: String(origen.clienteTelefono || '').trim(),
+        email: String(origen.clienteEmail || '').trim(),
+      },
+      condicionVenta: origen.condicionVenta === 'Crédito' ? 'Crédito' : 'Contado',
+      items:
+        itemsGravados.length > 0
+          ? itemsGravados
+          : [
+              {
+                codigo: 'HON-001',
+                descripcion:
+                  String(origen.conceptoGeneral || '').trim() || 'Honorarios Profesionales',
+                cantidad: 1,
+                precioUnitario: Math.max(0, Math.round(liqServicios.totalVentaServicios || 0)),
+                iva: 10,
+              },
+            ],
+    };
+  };
+
+  const construirPayloadReciboTasas = (origen: {
+    numeroComprobante?: string;
+    conceptoGeneral?: string;
+    clienteNombre?: string;
+    clienteRucCI?: string;
+    clienteDireccion?: string;
+    clienteTelefono?: string;
+    clienteEmail?: string;
+    tasas: ItemTasaReembolso[];
+    montoFallback?: number;
+  }): PresupuestoToReciboTasasPayload | null => {
+    const listaTasas = Array.isArray(origen.tasas) ? origen.tasas : [];
+    const tasasActivas = listaTasas.filter((t) => t && t.activo && Number(t.monto || 0) > 0);
+    const totalTasas =
+      tasasActivas.length > 0
+        ? tasasActivas.reduce((acc, t) => acc + (Number(t.monto) || 0), 0)
+        : Math.max(0, Number(origen.montoFallback || 0));
+
+    if (totalTasas <= 0) return null;
+
+    const refPres = String(origen.numeroComprobante || '').trim();
+    const resumenItems = tasasActivas
+      .map((t) => `${String(t.descripcion || 'Tasa oficial').trim()} (Gs. ${Number(t.monto).toLocaleString('es-PY')})`)
+      .join('; ');
+    const detalleTasas = resumenItems
+      ? `Reembolso de tasas y gastos oficiales${refPres ? ` (${refPres})` : ''}: ${resumenItems}`
+      : `Reembolso de tasas oficiales y gastos de terceros${refPres ? ` (${refPres})` : ''}`;
+
+    return {
+      modo: 'recibo_tasas',
+      key: `pres-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      presupuestoNumero: refPres,
+      presupuestoConcepto: String(origen.conceptoGeneral || '').trim(),
+      cliente: {
+        rucCi: String(origen.clienteRucCI || '').trim(),
+        razonSocial: String(origen.clienteNombre || '').trim(),
+        direccion: String(origen.clienteDireccion || '').trim(),
+        telefono: String(origen.clienteTelefono || '').trim(),
+        email: String(origen.clienteEmail || '').trim(),
+      },
+      montoTotalTasas: Math.round(totalTasas),
+      detalleTasas,
+    };
+  };
+
+  const handleFacturarHonorariosActual = () => {
+    if (!onEnviarACobranzas) return;
+    const payload = construirPayloadFacturaHonorarios({
+      numeroComprobante: encabezado.numeroComprobante,
+      conceptoGeneral: encabezado.conceptoGeneral,
+      condicionVenta: encabezado.condicionVenta,
+      clienteNombre: encabezado.clienteNombre,
+      clienteRucCI: encabezado.clienteRucCI,
+      clienteDireccion: encabezado.clienteDireccion,
+      clienteTelefono: encabezado.clienteTelefono,
+      clienteEmail: encabezado.clienteEmail,
+      servicios,
+      descuentoTipo,
+      descuentoValor,
+    });
+    onEnviarACobranzas(payload);
+  };
+
+  const handleReciboTasasActual = () => {
+    if (!onEnviarACobranzas) return;
+    const payload = construirPayloadReciboTasas({
+      numeroComprobante: encabezado.numeroComprobante,
+      conceptoGeneral: encabezado.conceptoGeneral,
+      clienteNombre: encabezado.clienteNombre,
+      clienteRucCI: encabezado.clienteRucCI,
+      clienteDireccion: encabezado.clienteDireccion,
+      clienteTelefono: encabezado.clienteTelefono,
+      clienteEmail: encabezado.clienteEmail,
+      tasas,
+      montoFallback: liquidacion.subtotalTasasReembolso,
+    });
+    if (payload) onEnviarACobranzas(payload);
+  };
+
+  const handleFacturarHonorariosGuardado = (p: any) => {
+    if (!onEnviarACobranzas) return;
+    const payload = construirPayloadFacturaHonorarios({
+      numeroComprobante: p.numeroComprobante,
+      conceptoGeneral: p.conceptoGeneral,
+      condicionVenta: p.condicionVenta,
+      clienteNombre: p.clienteNombre,
+      clienteRucCI: p.clienteRucCI,
+      clienteDireccion: p.clienteDireccion,
+      clienteTelefono: p.clienteTelefono,
+      clienteEmail: p.clienteEmail,
+      servicios: Array.isArray(p.servicios) ? p.servicios : [],
+      descuentoTipo: p.descuentoTipo,
+      descuentoValor: p.descuentoValor,
+    });
+    setModalHistorialAbierto(false);
+    onEnviarACobranzas(payload);
+  };
+
+  const handleReciboTasasGuardado = (p: any) => {
+    if (!onEnviarACobranzas) return;
+    const payload = construirPayloadReciboTasas({
+      numeroComprobante: p.numeroComprobante,
+      conceptoGeneral: p.conceptoGeneral,
+      clienteNombre: p.clienteNombre,
+      clienteRucCI: p.clienteRucCI,
+      clienteDireccion: p.clienteDireccion,
+      clienteTelefono: p.clienteTelefono,
+      clienteEmail: p.clienteEmail,
+      tasas: Array.isArray(p.tasas) ? p.tasas : [],
+      montoFallback: Number(p.subtotalTasasReembolso || 0),
+    });
+    if (payload) {
+      setModalHistorialAbierto(false);
+      onEnviarACobranzas(payload);
+    }
+  };
 
   // Manejadores de Encabezado
   const handleActualizarEncabezado = (campo: keyof EncabezadoFacturaPresupuesto, valor: any) => {
@@ -2741,6 +2960,60 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
               <span>WhatsApp</span>
             </button>
           )}
+
+          {onEnviarACobranzas && (
+            <>
+              <div
+                className={`hidden sm:block h-5 w-px mx-0.5 ${modoFondoBlanco ? 'bg-slate-200' : 'bg-slate-700'}`}
+                aria-hidden="true"
+              />
+              <button
+                type="button"
+                onClick={() => handleFacturarHonorariosActual()}
+                className={`h-9 px-3.5 rounded-lg text-xs font-semibold transition-colors border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                  sifenEnPruebasCliente
+                    ? 'border-amber-500/70 bg-amber-600/90 hover:bg-amber-600 text-white'
+                    : 'border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white'
+                }`}
+                title={
+                  sifenEstadoActual === 'no_activado'
+                    ? 'Activá Facturación Electrónica SIFEN para emitir comprobantes desde este presupuesto'
+                    : sifenEnPruebasCliente
+                      ? 'Tu Facturación Electrónica está en fase de pruebas y aprobación ante la DNIT'
+                      : 'Abrir Factura Electrónica (SIFEN) con el cliente y los honorarios/servicios gravados de este presupuesto'
+                }
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Facturar Honorarios (SIFEN)</span>
+                {sifenEstadoActual === 'no_activado' && (
+                  <span className="px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-bold uppercase tracking-wide">
+                    Activar
+                  </span>
+                )}
+                {sifenEnPruebasCliente && (
+                  <span className="px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-bold uppercase tracking-wide">
+                    En pruebas
+                  </span>
+                )}
+              </button>
+
+              {liquidacion.subtotalTasasReembolso > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleReciboTasasActual()}
+                  className={`h-9 px-3 rounded-lg text-xs font-semibold transition-colors border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    modoFondoBlanco
+                      ? 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
+                      : 'bg-slate-800 border-slate-600 text-slate-100 hover:bg-slate-700'
+                  }`}
+                  title="Abrir Recibo de Dinero precargado con el total de tasas y reembolsos oficiales (no requiere factura)"
+                >
+                  <Receipt className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>Recibo de Tasas / Reembolsos</span>
+                </button>
+              )}
+            </>
+          )}
         </div>
       </header>
 
@@ -4269,6 +4542,56 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
               <span>WhatsApp</span>
             </button>
           )}
+
+          {onEnviarACobranzas && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleFacturarHonorariosActual()}
+                className={`h-9 px-3.5 rounded-lg text-xs font-semibold transition-colors border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                  sifenEnPruebasCliente
+                    ? 'border-amber-500/70 bg-amber-600/90 hover:bg-amber-600 text-white'
+                    : 'border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white'
+                }`}
+                title={
+                  sifenEstadoActual === 'no_activado'
+                    ? 'Activá Facturación Electrónica SIFEN para emitir comprobantes desde este presupuesto'
+                    : sifenEnPruebasCliente
+                      ? 'Tu Facturación Electrónica está en fase de pruebas y aprobación ante la DNIT'
+                      : 'Abrir Factura Electrónica (SIFEN) con el cliente y los honorarios/servicios gravados de este presupuesto'
+                }
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Facturar Honorarios (SIFEN)</span>
+                {sifenEstadoActual === 'no_activado' && (
+                  <span className="px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-bold uppercase tracking-wide">
+                    Activar
+                  </span>
+                )}
+                {sifenEnPruebasCliente && (
+                  <span className="px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-bold uppercase tracking-wide">
+                    En pruebas
+                  </span>
+                )}
+              </button>
+
+              {liquidacion.subtotalTasasReembolso > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleReciboTasasActual()}
+                  className={`h-9 px-3 rounded-lg text-xs font-semibold transition-colors border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    modoFondoBlanco
+                      ? 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
+                      : 'bg-slate-800 border-slate-600 text-slate-100 hover:bg-slate-700'
+                  }`}
+                  title="Abrir Recibo de Dinero precargado con el total de tasas y reembolsos oficiales (no requiere factura)"
+                >
+                  <Receipt className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>Recibo de Tasas / Reembolsos</span>
+                </button>
+              )}
+            </>
+          )}
         </div>
 
         {/* Bloque de Firmas Oficiales (Exclusivo para Impresión Física) */}
@@ -4905,50 +5228,96 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                   {presupuestosGuardados.map((p) => {
                     const montoFmt = typeof p.montoTotal === 'number' ? `Gs. ${p.montoTotal.toLocaleString('es-PY')}` : 'Gs. 0';
                     const fechaFmt = p.fechaEmision || 'Fecha no registrada';
+                    const totalTasasGuardado = Array.isArray(p.tasas)
+                      ? p.tasas
+                          .filter((t: any) => t?.activo && Number(t?.monto || 0) > 0)
+                          .reduce((acc: number, t: any) => acc + (Number(t.monto) || 0), 0)
+                      : Number(p.subtotalTasasReembolso || 0);
                     return (
                       <div
                         key={p.id}
-                        className="p-3.5 bg-white/[0.02] hover:bg-white/[0.05] border border-white/5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors group"
+                        className="p-3.5 bg-white/[0.02] hover:bg-white/[0.05] border border-white/5 rounded-xl flex flex-col gap-3 transition-colors group"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-bold text-white font-mono whitespace-nowrap shrink-0">
-                              {p.numeroComprobante || 'S/N'}
-                            </span>
-                            <span className="text-[10px] bg-blue-500/10 text-blue-400 px-2 py-0.5 rounded font-medium border border-blue-500/20 whitespace-nowrap shrink-0">
-                              {p.tipoComprobante || 'Presupuesto'}
-                            </span>
-                            <span className="text-[10px] text-gray-400 whitespace-nowrap shrink-0 font-mono">
-                              {fechaFmt}
-                            </span>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold text-white font-mono whitespace-nowrap shrink-0">
+                                {p.numeroComprobante || 'S/N'}
+                              </span>
+                              <span className="text-[10px] bg-blue-500/10 text-blue-400 px-2 py-0.5 rounded font-medium border border-blue-500/20 whitespace-nowrap shrink-0">
+                                {p.tipoComprobante || 'Presupuesto'}
+                              </span>
+                              <span className="text-[10px] text-gray-400 whitespace-nowrap shrink-0 font-mono">
+                                {fechaFmt}
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-200 font-medium truncate mt-1.5">
+                              {p.clienteNombre || 'Cliente sin nombre'}{' '}
+                              <span className="text-gray-500 font-mono">({p.clienteRucCI || 'Sin RUC/CI'})</span>
+                            </p>
                           </div>
-                          <p className="text-xs text-gray-200 font-medium truncate mt-1.5">
-                            {p.clienteNombre || 'Cliente sin nombre'}{' '}
-                            <span className="text-gray-500 font-mono">({p.clienteRucCI || 'Sin RUC/CI'})</span>
-                          </p>
+                          <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-2 sm:pt-0 border-t border-white/5 sm:border-t-0">
+                            <span className="text-xs font-bold text-emerald-400 font-mono whitespace-nowrap">
+                              {montoFmt}
+                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleCargarPresupuesto(p)}
+                                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 cursor-pointer shadow-sm whitespace-nowrap"
+                              >
+                                <FileText className="w-3.5 h-3.5" /> Abrir
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => handleEliminarPresupuestoGuardado(p.id, e)}
+                                className="p-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors cursor-pointer shrink-0"
+                                title="Eliminar presupuesto"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                        <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-2 sm:pt-0 border-t border-white/5 sm:border-t-0">
-                          <span className="text-xs font-bold text-emerald-400 font-mono whitespace-nowrap">
-                            {montoFmt}
-                          </span>
-                          <div className="flex items-center gap-2 shrink-0">
+
+                        {onEnviarACobranzas && (
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/5">
                             <button
                               type="button"
-                              onClick={() => handleCargarPresupuesto(p)}
-                              className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 cursor-pointer shadow-sm whitespace-nowrap"
+                              onClick={() => handleFacturarHonorariosGuardado(p)}
+                              className={`px-2.5 py-1.5 text-white rounded-lg text-[11px] font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                                sifenEnPruebasCliente
+                                  ? 'bg-amber-600/90 hover:bg-amber-600'
+                                  : 'bg-emerald-600 hover:bg-emerald-500'
+                              }`}
                             >
-                              <FileText className="w-3.5 h-3.5" /> Abrir
+                              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                              <span>Facturar Honorarios (SIFEN)</span>
+                              {sifenEstadoActual === 'no_activado' && (
+                                <span className="px-1.5 py-0.5 rounded bg-white/20 text-[9px] font-bold uppercase tracking-wide">
+                                  Activar
+                                </span>
+                              )}
+                              {sifenEnPruebasCliente && (
+                                <span className="px-1.5 py-0.5 rounded bg-white/20 text-[9px] font-bold uppercase tracking-wide">
+                                  En pruebas
+                                </span>
+                              )}
                             </button>
-                            <button
-                              type="button"
-                              onClick={(e) => handleEliminarPresupuestoGuardado(p.id, e)}
-                              className="p-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors cursor-pointer shrink-0"
-                              title="Eliminar presupuesto"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {totalTasasGuardado > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleReciboTasasGuardado(p)}
+                                className="px-2.5 py-1.5 bg-white/10 hover:bg-white/15 border border-white/10 text-gray-100 rounded-lg text-[11px] font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              >
+                                <Receipt className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                <span>
+                                  Recibo de Tasas / Reembolsos (Gs. {Math.round(totalTasasGuardado).toLocaleString('es-PY')})
+                                </span>
+                              </button>
+                            )}
                           </div>
-                        </div>
+                        )}
                       </div>
                     );
                   })}

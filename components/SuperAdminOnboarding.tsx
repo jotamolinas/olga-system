@@ -30,24 +30,40 @@ import {
   Copy,
   ExternalLink,
   Download,
-  Inbox
+  Inbox,
+  MoreVertical,
+  Send,
+  AlertTriangle,
+  FileText,
+  Unlock
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
-  updateDoc
+  updateDoc,
+  where
 } from 'firebase/firestore';
-import { auth, db } from '../services/auth';
+import { deleteObject, ref } from 'firebase/storage';
+import { auth, db, storage } from '../services/auth';
+import {
+  buildResumenVendedorSolicitud,
+  DeleteSolicitudModal,
+  EditSolicitudModal,
+  ShareVendorModal,
+  type EditSolicitudPayload
+} from './SolicitudVendedorModals';
 
 const SIFEN_API_BASE = 'https://olga-sifen-api-933976114072.us-central1.run.app';
-const DEFAULT_TEST_ENDPOINT_PATH = '/api/admin/test-sifen';
+const DEFAULT_TEST_ENDPOINT_PATH = '/api/sifen/enviar-set-prueba';
 
 export interface ActividadEconomicaSifen {
   codigo: string;
@@ -79,6 +95,25 @@ interface UsuarioResumen {
   nombre: string;
   ruc: string;
   rol: string;
+  sifenEstado?: string;
+}
+
+function normalizeRucKey(raw?: string): string {
+  return String(raw || '')
+    .replace(/\./g, '')
+    .replace(/\s+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function rucsMatch(a?: string, b?: string): boolean {
+  const na = normalizeRucKey(a);
+  const nb = normalizeRucKey(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const baseA = na.split('-')[0];
+  const baseB = nb.split('-')[0];
+  return Boolean(baseA && baseB && baseA.length >= 5 && baseA === baseB);
 }
 
 interface SifenTestResult {
@@ -87,19 +122,27 @@ interface SifenTestResult {
   ambiente: 'test' | 'prod';
   endpoint: string;
   ok: boolean;
+  statusKind: 'approved' | 'warning' | 'error';
   httpStatus?: number;
   codigo?: string;
   cdc?: string;
   mensaje: string;
+  errorDetalle?: string;
+  transmisionCodigo?: string;
+  transmisionMensaje?: string;
+  pdfBase64?: string;
+  enlaceDescargaPdf?: string;
+  isMockPreview?: boolean;
   rawPayload?: any;
   executedAt: string;
 }
 
-interface SolicitudVendedorSifen {
+export interface SolicitudVendedorSifen {
   id: string;
   token: string;
   estado: 'BORRADOR' | 'EN_PROCESO' | 'APROBADO' | 'RECHAZADO';
   vendedorNombre: string;
+  notas: string;
   ruc: string;
   razonSocial: string;
   ambiente: 'test' | 'prod';
@@ -111,6 +154,7 @@ interface SolicitudVendedorSifen {
   csc: string;
   claveCertificado: string;
   correo: string;
+  telefono: string;
   direccion: string;
   certificadoVerificado: boolean;
   certificadoNombre: string;
@@ -285,12 +329,82 @@ function normalizeEmpresaDoc(docId: string, data: Record<string, any>): EmpresaS
   };
 }
 
-function extractSifenFields(data: any): { codigo?: string; cdc?: string; mensaje?: string } {
+function buildFullSifenUrl(base: string, pathRaw: string): string {
+  const trimmed = pathRaw.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const cleanBase = base.replace(/\/+$/, '');
+  const cleanPath = trimmed.replace(/^\/+/, '');
+  return `${cleanBase}/${cleanPath}`;
+}
+
+function base64ToPdfBlobUrl(base64Raw: string): string | null {
+  try {
+    const cleaned = base64Raw
+      .replace(/^data:application\/pdf;base64,/i, '')
+      .replace(/\s+/g, '');
+    if (!cleaned) return null;
+    const binary = window.atob(cleaned);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: 'application/pdf' });
+    return URL.createObjectURL(blob);
+  } catch (err) {
+    console.error('No se pudo convertir pdf_base64 a Blob PDF:', err);
+    return null;
+  }
+}
+
+function formatSifenPayloadForDisplay(payload: any): string {
+  if (typeof payload === 'string') return payload;
+  try {
+    return JSON.stringify(
+      payload,
+      (key, value) => {
+        if (key === 'pdf_base64' && typeof value === 'string' && value.length > 240) {
+          const approxKb = Math.round((value.length * 3) / 4 / 1024);
+          return `[PDF base64 · ~${approxKb} KB — usar botones Ver/Descargar PDF arriba]`;
+        }
+        return value;
+      },
+      2
+    );
+  } catch {
+    return String(payload);
+  }
+}
+
+function extractSifenFields(data: any): {
+  codigo?: string;
+  cdc?: string;
+  mensaje?: string;
+  errorDetalle?: string;
+  transmisionCodigo?: string;
+  transmisionMensaje?: string;
+  pdfBase64?: string;
+  enlaceDescargaPdf?: string;
+} {
   if (!data || typeof data !== 'object') {
     return { mensaje: typeof data === 'string' ? data : undefined };
   }
   const nested = data.resultado || data.sifen || data.data || data.respuesta || {};
+  const transmision = data.transmision || nested.transmision || {};
+
+  const transmisionCodigo =
+    transmision.codigoRespuesta ??
+    transmision.dCodRes ??
+    transmision.codigo ??
+    transmision.code;
+  const transmisionMensaje =
+    transmision.mensajeRespuesta ??
+    transmision.dMsgRes ??
+    transmision.mensaje ??
+    transmision.message;
+
   const codigo =
+    transmisionCodigo ??
     data.codigoSifen ??
     data.dCodRes ??
     data.codigo ??
@@ -302,12 +416,14 @@ function extractSifenFields(data: any): { codigo?: string; cdc?: string; mensaje
   const cdc =
     data.cdc ??
     data.dId ??
+    transmision.cdc ??
     nested.cdc ??
     nested.dId ??
     data.de?.cdc ??
     nested.de?.cdc;
   const mensaje =
     data.mensaje ??
+    transmisionMensaje ??
     data.dMsgRes ??
     data.error ??
     data.message ??
@@ -315,11 +431,35 @@ function extractSifenFields(data: any): { codigo?: string; cdc?: string; mensaje
     nested.mensaje ??
     nested.error ??
     nested.message;
+  const errorDetalle =
+    data.errorDetalle ??
+    nested.errorDetalle ??
+    (typeof data.detalle === 'string' ? data.detalle : undefined);
+  const pdfBase64 =
+    typeof data.pdf_base64 === 'string'
+      ? data.pdf_base64
+      : typeof nested.pdf_base64 === 'string'
+      ? nested.pdf_base64
+      : undefined;
+  const enlaceDescargaPdf =
+    typeof data.enlaceDescargaPdf === 'string'
+      ? data.enlaceDescargaPdf
+      : typeof nested.enlaceDescargaPdf === 'string'
+      ? nested.enlaceDescargaPdf
+      : undefined;
+
+  const asNonEmpty = (val: any): string | undefined =>
+    val !== undefined && val !== null && String(val).trim() !== '' ? String(val).trim() : undefined;
 
   return {
-    codigo: codigo !== undefined && codigo !== null && String(codigo).trim() !== '' ? String(codigo) : undefined,
-    cdc: cdc !== undefined && cdc !== null && String(cdc).trim() !== '' ? String(cdc) : undefined,
-    mensaje: mensaje !== undefined && mensaje !== null && String(mensaje).trim() !== '' ? String(mensaje) : undefined
+    codigo: asNonEmpty(codigo),
+    cdc: asNonEmpty(cdc),
+    mensaje: asNonEmpty(mensaje),
+    errorDetalle: asNonEmpty(errorDetalle),
+    transmisionCodigo: asNonEmpty(transmisionCodigo),
+    transmisionMensaje: asNonEmpty(transmisionMensaje),
+    pdfBase64: asNonEmpty(pdfBase64),
+    enlaceDescargaPdf: asNonEmpty(enlaceDescargaPdf)
   };
 }
 
@@ -381,7 +521,10 @@ export const SuperAdminOnboarding: React.FC = () => {
   const [testModalEmpresa, setTestModalEmpresa] = useState<EmpresaSifenDoc | null>(null);
   const [testEndpointPath, setTestEndpointPath] = useState<string>(DEFAULT_TEST_ENDPOINT_PATH);
   const [testingRuc, setTestingRuc] = useState<string | null>(null);
+  const [testingMode, setTestingMode] = useState<'real' | 'mock' | null>(null);
   const [testResult, setTestResult] = useState<SifenTestResult | null>(null);
+  const [testPdfBlobUrl, setTestPdfBlobUrl] = useState<string | null>(null);
+  const [downloadingTestPdf, setDownloadingTestPdf] = useState(false);
 
   // Solicitudes externas de vendedores (/onboarding/sifen?token=...)
   const [solicitudesExternas, setSolicitudesExternas] = useState<SolicitudVendedorSifen[]>([]);
@@ -390,8 +533,94 @@ export const SuperAdminOnboarding: React.FC = () => {
   const [ultimoEnlaceGenerado, setUltimoEnlaceGenerado] = useState<string>('');
   const [enlaceCopiadoId, setEnlaceCopiadoId] = useState<string | null>(null);
 
+  // Menú de 3 puntos y modales de Solicitudes Recibidas
+  const [openSolicitudMenuId, setOpenSolicitudMenuId] = useState<string | null>(null);
+  const [editModalSolicitud, setEditModalSolicitud] = useState<SolicitudVendedorSifen | null>(null);
+  const [savingEditSolicitud, setSavingEditSolicitud] = useState(false);
+  const [editSolicitudError, setEditSolicitudError] = useState<string | null>(null);
+  const [shareModalSolicitud, setShareModalSolicitud] = useState<SolicitudVendedorSifen | null>(null);
+  const [shareModalText, setShareModalText] = useState('');
+  const [shareCopiedRecently, setShareCopiedRecently] = useState(false);
+  const [deleteModalSolicitud, setDeleteModalSolicitud] = useState<SolicitudVendedorSifen | null>(null);
+  const [deletingSolicitud, setDeletingSolicitud] = useState(false);
+  const [deleteSolicitudError, setDeleteSolicitudError] = useState<string | null>(null);
+  const [solicitudToast, setSolicitudToast] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  // Estado para desbloqueo automático SIFEN (Prod/Test) y vínculo rápido por correo o UID
+  const [approvingProdEmpresaId, setApprovingProdEmpresaId] = useState<string | null>(null);
+  const [quickUnlockModal, setQuickUnlockModal] = useState<{
+    empresaId: string;
+    ruc: string;
+    razonSocial: string;
+    targetEstado: 'prod' | 'test';
+  } | null>(null);
+  const [quickUnlockInput, setQuickUnlockInput] = useState<string>('');
+  const [quickUnlockLoading, setQuickUnlockLoading] = useState<boolean>(false);
+  const [quickUnlockError, setQuickUnlockError] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const formSectionRef = useRef<HTMLDivElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const testPdfBlobUrlRef = useRef<string | null>(null);
+
+  const limpiarTestPdfBlobUrl = () => {
+    if (testPdfBlobUrlRef.current) {
+      URL.revokeObjectURL(testPdfBlobUrlRef.current);
+      testPdfBlobUrlRef.current = null;
+    }
+    setTestPdfBlobUrl(null);
+  };
+
+  const mostrarToastSolicitud = (type: 'success' | 'error', message: string) => {
+    setSolicitudToast({ type, message });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setSolicitudToast(null);
+      toastTimerRef.current = null;
+    }, 3500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      if (testPdfBlobUrlRef.current) {
+        URL.revokeObjectURL(testPdfBlobUrlRef.current);
+        testPdfBlobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  // Cerrar menú desplegable de 3 puntos al hacer clic fuera o presionar Escape
+  useEffect(() => {
+    if (!openSolicitudMenuId) return;
+
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !target.closest('[data-solicitud-menu-root]')) {
+        setOpenSolicitudMenuId(null);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenSolicitudMenuId(null);
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openSolicitudMenuId]);
 
   // Escuchar sesión autenticada
   useEffect(() => {
@@ -459,6 +688,7 @@ export const SuperAdminOnboarding: React.FC = () => {
               token: String(data.token || d.id),
               estado,
               vendedorNombre: String(data.vendedorNombre || '').trim(),
+              notas: String(data.notas ?? data.notasVendedor ?? '').trim(),
               ruc: String(data.ruc || '').trim(),
               razonSocial: String(data.razonSocial || '').trim(),
               ambiente,
@@ -470,6 +700,7 @@ export const SuperAdminOnboarding: React.FC = () => {
               csc: String(data.csc || '').trim(),
               claveCertificado: String(data.claveCertificado || ''),
               correo: String(data.correo || '').trim(),
+              telefono: String(data.telefono || '').trim(),
               direccion: String(data.direccion || '').trim(),
               certificadoVerificado: Boolean(data.certificadoVerificado),
               certificadoNombre: String(data.certificadoNombre || '').trim(),
@@ -509,7 +740,8 @@ export const SuperAdminOnboarding: React.FC = () => {
             email: String(data.email || data.correo || '').trim(),
             nombre: String(data.nombre || data.displayName || data.razonSocial || '').trim(),
             ruc: String(data.ruc || data.empresaRuc || '').trim(),
-            rol: String(data.rol || data.role || data.perfil || '').trim()
+            rol: String(data.rol || data.role || data.perfil || '').trim(),
+            sifenEstado: String(data.sifenEstado || '').trim().toLowerCase()
           };
         })
         .sort((a, b) => (a.email || a.nombre || a.id).localeCompare(b.email || b.nombre || b.id, 'es', { sensitivity: 'base' }));
@@ -528,15 +760,14 @@ export const SuperAdminOnboarding: React.FC = () => {
 
   const usuariosPorRuc = useMemo(() => {
     const map = new Map<string, UsuarioResumen[]>();
-    for (const u of usuarios) {
-      if (!u.ruc) continue;
-      const key = u.ruc.trim();
-      const list = map.get(key) || [];
-      list.push(u);
-      map.set(key, list);
+    for (const emp of empresas) {
+      const matched = usuarios.filter((u) => rucsMatch(u.ruc, emp.ruc));
+      if (matched.length > 0) {
+        map.set(emp.ruc, matched);
+      }
     }
     return map;
-  }, [usuarios]);
+  }, [usuarios, empresas]);
 
   const empresasFiltradas = useMemo(() => {
     const term = busquedaEmpresas.trim().toLowerCase();
@@ -835,13 +1066,40 @@ export const SuperAdminOnboarding: React.FC = () => {
 
         await setDoc(doc(db, 'empresas', docId), updatePayload, { merge: true });
 
+        // Sincronizar automáticamente `sifenEstado` en users/{uid} vinculados por RUC
+        const syncRes = await sincronizarSifenEstadoPorRuc(rucTrim, formState.ambiente);
+
+        if (syncRes.matchedCount > 0) {
+          if (formState.ambiente === 'prod') {
+            mostrarToastSolicitud(
+              'success',
+              'SIFEN aprobado en Producción · Módulo desbloqueado para el cliente'
+            );
+          } else {
+            mostrarToastSolicitud(
+              'success',
+              `Empresa pasada a Test · sifenEstado actualizado a 'test' en ${syncRes.matchedCount} cuenta(s)`
+            );
+          }
+        } else {
+          abrirModalVinculoRapidoSifen({
+            empresaId: docId,
+            ruc: rucTrim,
+            razonSocial: razonTrim,
+            targetEstado: formState.ambiente
+          });
+        }
+
         setNotification({
           type: 'success',
           title:
             formState.ambiente === 'prod'
-              ? 'Empresa actualizada en Producción'
+              ? 'SIFEN aprobado en Producción · Módulo desbloqueado'
               : 'Empresa SIFEN actualizada',
-          message: `Se sincronizó empresas/${docId} en Firestore (${formState.ambiente.toUpperCase()}) con ${actividadesLimpias.length} actividad(es) económica(s).`,
+          message:
+            syncRes.matchedCount > 0
+              ? `Se sincronizó empresas/${docId} (${formState.ambiente.toUpperCase()}) y se actualizó sifenEstado='${formState.ambiente}' en ${syncRes.matchedCount} usuario(s) vinculado(s).`
+              : `Se sincronizó empresas/${docId} (${formState.ambiente.toUpperCase()}). No se encontró un usuario vinculado por RUC: podés ingresar su correo o UID ahora para desbloquearlo.`,
           details: {
             ruc: rucTrim,
             razonSocial: razonTrim,
@@ -956,6 +1214,29 @@ export const SuperAdminOnboarding: React.FC = () => {
           console.warn('Onboarding OK en Cloud Run, advertencia al sincronizar actividadesEconomicas en Firestore:', syncErr);
         }
 
+        // Sincronizar automáticamente `sifenEstado` en el usuario vinculado por RUC
+        const syncRes = await sincronizarSifenEstadoPorRuc(rucTrim, formState.ambiente);
+        if (syncRes.matchedCount > 0) {
+          if (formState.ambiente === 'prod') {
+            mostrarToastSolicitud(
+              'success',
+              'SIFEN aprobado en Producción · Módulo desbloqueado para el cliente'
+            );
+          } else {
+            mostrarToastSolicitud(
+              'success',
+              `sifenEstado actualizado a 'test' en ${syncRes.matchedCount} usuario(s)`
+            );
+          }
+        } else if (formState.ambiente === 'prod' || editingEmpresa) {
+          abrirModalVinculoRapidoSifen({
+            empresaId: docId,
+            ruc: rucTrim,
+            razonSocial: razonTrim,
+            targetEstado: formState.ambiente
+          });
+        }
+
         setNotification({
           type: 'success',
           title: editingEmpresa ? '¡Empresa y Certificado Actualizados!' : '¡Inquilino Registrado Exitosamente!',
@@ -990,7 +1271,14 @@ export const SuperAdminOnboarding: React.FC = () => {
   };
 
   // Acción 2: Ejecutar Test SIFEN contra olga-sifen-api
+  const cerrarModalTestSifen = () => {
+    limpiarTestPdfBlobUrl();
+    setTestModalEmpresa(null);
+    setTestResult(null);
+  };
+
   const abrirModalTestSifen = (empresa: EmpresaSifenDoc) => {
+    limpiarTestPdfBlobUrl();
     setTestModalEmpresa(empresa);
     setTestResult(null);
     if (formState.llaveMaestra.trim()) {
@@ -998,44 +1286,120 @@ export const SuperAdminOnboarding: React.FC = () => {
     }
   };
 
+  const descargarPdfTestSifen = async (result: SifenTestResult) => {
+    const fileName = 'factura_prueba.pdf';
+
+    // Prioridad 1: Blob URL generada desde pdf_base64
+    if (testPdfBlobUrlRef.current) {
+      const a = document.createElement('a');
+      a.href = testPdfBlobUrlRef.current;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return;
+    }
+
+    // Fallback si aún no existe Blob URL pero vino pdf_base64
+    if (result.pdfBase64) {
+      const freshUrl = base64ToPdfBlobUrl(result.pdfBase64);
+      if (freshUrl) {
+        testPdfBlobUrlRef.current = freshUrl;
+        setTestPdfBlobUrl(freshUrl);
+        const a = document.createElement('a');
+        a.href = freshUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        return;
+      }
+    }
+
+    // Prioridad 2: enlaceDescargaPdf contra olga-sifen-api
+    if (result.enlaceDescargaPdf) {
+      const fullUrl = buildFullSifenUrl(SIFEN_API_BASE, result.enlaceDescargaPdf);
+      setDownloadingTestPdf(true);
+      try {
+        const headers: Record<string, string> = {};
+        if (formState.llaveMaestra.trim()) {
+          headers['x-superadmin-api-key'] = formState.llaveMaestra.trim();
+        }
+        const res = await fetch(fullUrl, { headers });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const tempUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = tempUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(tempUrl), 3000);
+      } catch {
+        // Fallback seguro si CORS impide descarga por fetch: abrir el enlace directo
+        const a = document.createElement('a');
+        a.href = fullUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } finally {
+        setDownloadingTestPdf(false);
+      }
+    }
+  };
+
   const ejecutarTestSifen = async (
     empresa: EmpresaSifenDoc,
     apiKeyRaw: string,
-    pathRaw: string
+    pathRaw: string,
+    options?: { mockResponse?: boolean }
   ) => {
+    limpiarTestPdfBlobUrl();
     const apiKey = apiKeyRaw.trim();
+    const isMock = Boolean(options?.mockResponse);
+    const fullUrl = buildFullSifenUrl(SIFEN_API_BASE, pathRaw || DEFAULT_TEST_ENDPOINT_PATH);
+
     if (!apiKey) {
       setTestResult({
         ruc: empresa.ruc,
         razonSocial: empresa.razonSocial,
         ambiente: empresa.ambiente,
-        endpoint: `${SIFEN_API_BASE}${pathRaw}`,
+        endpoint: fullUrl,
         ok: false,
+        statusKind: 'error',
+        isMockPreview: isMock,
         mensaje: 'Ingresá la Llave Maestra (SUPERADMIN_API_KEY) para ejecutar el Test SIFEN.',
         executedAt: new Date().toLocaleTimeString('es-PY')
       });
       return;
     }
 
-    const cleanPath = pathRaw.trim().startsWith('/') ? pathRaw.trim() : `/${pathRaw.trim()}`;
-    const fullUrl = `${SIFEN_API_BASE}${cleanPath}`;
-
     setTestingRuc(empresa.ruc);
+    setTestingMode(isMock ? 'mock' : 'real');
     setTestResult(null);
 
     try {
+      const requestBody: Record<string, any> = {
+        ruc: empresa.ruc,
+        ambiente: empresa.ambiente,
+        timbradoNumero: empresa.timbradoNumero || undefined,
+        actividadesEconomicas: empresa.actividadesEconomicas
+      };
+      if (isMock) {
+        requestBody.mockResponse = true;
+      }
+
       const response = await fetch(fullUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-superadmin-api-key': apiKey
         },
-        body: JSON.stringify({
-          ruc: empresa.ruc,
-          ambiente: empresa.ambiente,
-          timbradoNumero: empresa.timbradoNumero || undefined,
-          actividadesEconomicas: empresa.actividadesEconomicas
-        })
+        body: JSON.stringify(requestBody)
       });
 
       const contentType = response.headers.get('content-type') || '';
@@ -1044,26 +1408,51 @@ export const SuperAdminOnboarding: React.FC = () => {
         : await response.text();
 
       const extracted = extractSifenFields(rawPayload);
-      const isOk =
-        response.ok &&
-        (typeof rawPayload !== 'object' ||
-          rawPayload === null ||
-          rawPayload.success !== false);
+      const explicitSuccess =
+        typeof rawPayload === 'object' && rawPayload !== null ? rawPayload.success : undefined;
+
+      const isApproved =
+        extracted.transmisionCodigo === '0260' ||
+        explicitSuccess === true ||
+        (response.ok && explicitSuccess !== false && !extracted.transmisionCodigo && !extracted.errorDetalle);
+
+      const statusKind: SifenTestResult['statusKind'] = isApproved
+        ? 'approved'
+        : extracted.transmisionCodigo && extracted.transmisionCodigo !== '0260'
+        ? 'warning'
+        : 'error';
+
+      if (extracted.pdfBase64) {
+        const blobUrl = base64ToPdfBlobUrl(extracted.pdfBase64);
+        if (blobUrl) {
+          testPdfBlobUrlRef.current = blobUrl;
+          setTestPdfBlobUrl(blobUrl);
+        }
+      }
 
       setTestResult({
         ruc: empresa.ruc,
         razonSocial: empresa.razonSocial,
         ambiente: empresa.ambiente,
         endpoint: fullUrl,
-        ok: isOk,
+        ok: isApproved,
+        statusKind,
         httpStatus: response.status,
         codigo: extracted.codigo,
         cdc: extracted.cdc,
         mensaje:
           extracted.mensaje ||
-          (isOk
-            ? 'Test SIFEN ejecutado correctamente.'
+          (isApproved
+            ? isMock
+              ? 'Vista previa PDF generada sin envío a SET.'
+              : 'Documento electrónico aprobado por SIFEN.'
             : `El servidor respondió HTTP ${response.status} (${response.statusText}).`),
+        errorDetalle: extracted.errorDetalle,
+        transmisionCodigo: extracted.transmisionCodigo,
+        transmisionMensaje: extracted.transmisionMensaje,
+        pdfBase64: extracted.pdfBase64,
+        enlaceDescargaPdf: extracted.enlaceDescargaPdf,
+        isMockPreview: isMock,
         rawPayload,
         executedAt: new Date().toLocaleTimeString('es-PY')
       });
@@ -1074,12 +1463,261 @@ export const SuperAdminOnboarding: React.FC = () => {
         ambiente: empresa.ambiente,
         endpoint: fullUrl,
         ok: false,
+        statusKind: 'error',
+        isMockPreview: isMock,
         mensaje: err?.message || 'Error de red o CORS al invocar olga-sifen-api.',
         rawPayload: { error: err?.message || String(err) },
         executedAt: new Date().toLocaleTimeString('es-PY')
       });
     } finally {
       setTestingRuc(null);
+      setTestingMode(null);
+    }
+  };
+
+  // Sincronización automática de `sifenEstado` en Firestore `users/{uid}` por RUC
+  const abrirModalVinculoRapidoSifen = (params: {
+    empresaId: string;
+    ruc: string;
+    razonSocial: string;
+    targetEstado: 'prod' | 'test';
+  }) => {
+    setQuickUnlockModal(params);
+    setQuickUnlockInput('');
+    setQuickUnlockError(null);
+  };
+
+  const sincronizarSifenEstadoPorRuc = async (
+    ruc: string,
+    targetEstado: 'prod' | 'test'
+  ): Promise<{ matchedCount: number; matchedIds: string[] }> => {
+    const rucTrim = String(ruc || '').trim();
+    if (!rucTrim || !db) return { matchedCount: 0, matchedIds: [] };
+
+    const matchedIdsSet = new Set<string>();
+    const discoveredUsers = new Map<string, UsuarioResumen>();
+
+    // 1) Coincidencia en memoria (soporta formatos con/sin puntos o DV)
+    for (const u of usuarios) {
+      if (rucsMatch(u.ruc, rucTrim)) {
+        matchedIdsSet.add(u.id);
+        discoveredUsers.set(u.id, u);
+      }
+    }
+
+    // 2) Consulta directa acotada en Firestore `users` por ruc / empresaRuc
+    try {
+      const [snapRuc, snapEmpresaRuc] = await Promise.all([
+        getDocs(query(collection(db, 'users'), where('ruc', '==', rucTrim), limit(25))),
+        getDocs(query(collection(db, 'users'), where('empresaRuc', '==', rucTrim), limit(25)))
+      ]);
+      for (const snap of [snapRuc, snapEmpresaRuc]) {
+        snap.docs.forEach((d) => {
+          matchedIdsSet.add(d.id);
+          const data = d.data() as Record<string, any>;
+          if (!discoveredUsers.has(d.id)) {
+            discoveredUsers.set(d.id, {
+              id: d.id,
+              email: String(data.email || data.correo || '').trim(),
+              nombre: String(data.nombre || data.displayName || data.razonSocial || '').trim(),
+              ruc: rucTrim,
+              rol: String(data.rol || data.role || data.perfil || '').trim(),
+              sifenEstado: targetEstado
+            });
+          }
+        });
+      }
+    } catch (queryErr) {
+      console.warn('Advertencia consultando users por RUC para sincronizar sifenEstado:', queryErr);
+    }
+
+    const matchedIds = Array.from(matchedIdsSet);
+    if (matchedIds.length === 0) {
+      return { matchedCount: 0, matchedIds: [] };
+    }
+
+    await Promise.all(
+      matchedIds.map((uid) =>
+        updateDoc(doc(db, 'users', uid), {
+          sifenEstado: targetEstado,
+          ruc: rucTrim,
+          empresaRuc: rucTrim,
+          updatedAt: serverTimestamp()
+        })
+      )
+    );
+
+    setUsuarios((prev) => {
+      const prevMap = new Map(prev.map((u) => [u.id, u]));
+      for (const uid of matchedIds) {
+        const existing = prevMap.get(uid) || discoveredUsers.get(uid);
+        if (existing) {
+          prevMap.set(uid, { ...existing, ruc: rucTrim, sifenEstado: targetEstado });
+        }
+      }
+      return Array.from(prevMap.values()).sort((a, b) =>
+        (a.email || a.nombre || a.id).localeCompare(b.email || b.nombre || b.id, 'es', {
+          sensitivity: 'base'
+        })
+      );
+    });
+
+    return { matchedCount: matchedIds.length, matchedIds };
+  };
+
+  // Botón directo: "Aprobar y desbloquear SIFEN (Prod)"
+  const handleAprobarYDesbloquearProd = async (empresa: EmpresaSifenDoc) => {
+    if (approvingProdEmpresaId) return;
+    const docId = empresa.id || empresa.ruc;
+    setApprovingProdEmpresaId(empresa.id);
+    try {
+      await setDoc(
+        doc(db, 'empresas', docId),
+        {
+          ambiente: 'prod',
+          activo: true,
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      );
+
+      const syncRes = await sincronizarSifenEstadoPorRuc(empresa.ruc, 'prod');
+      if (syncRes.matchedCount > 0) {
+        mostrarToastSolicitud(
+          'success',
+          'SIFEN aprobado en Producción · Módulo desbloqueado para el cliente'
+        );
+      } else {
+        abrirModalVinculoRapidoSifen({
+          empresaId: docId,
+          ruc: empresa.ruc,
+          razonSocial: empresa.razonSocial,
+          targetEstado: 'prod'
+        });
+      }
+    } catch (err: any) {
+      console.error('Error aprobando y desbloqueando SIFEN en Prod:', err);
+      mostrarToastSolicitud(
+        'error',
+        err?.message || 'No se pudo aprobar y desbloquear SIFEN en Producción.'
+      );
+    } finally {
+      setApprovingProdEmpresaId(null);
+    }
+  };
+
+  // Vínculo rápido manual por correo electrónico o UID cuando no hubo match automático por RUC
+  const handleGuardarVinculoRapidoYDesbloquear = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickUnlockModal || quickUnlockLoading) return;
+
+    const rawInput = quickUnlockInput.trim();
+    if (!rawInput) {
+      setQuickUnlockError('Ingresá el correo electrónico o UID del cliente en Firestore.');
+      return;
+    }
+
+    setQuickUnlockLoading(true);
+    setQuickUnlockError(null);
+
+    try {
+      let targetUser: UsuarioResumen | null = null;
+      const lowerInput = rawInput.toLowerCase();
+
+      if (rawInput.includes('@')) {
+        // 1) Buscar en lista ya cargada
+        const matchMem = usuarios.find(
+          (u) => u.email.trim().toLowerCase() === lowerInput
+        );
+        if (matchMem) {
+          targetUser = matchMem;
+        } else {
+          // 2) Consulta acotada en Firestore por email / correo
+          const [snapEmailLower, snapEmailExact, snapCorreo] = await Promise.all([
+            getDocs(query(collection(db, 'users'), where('email', '==', lowerInput), limit(5))),
+            rawInput !== lowerInput
+              ? getDocs(query(collection(db, 'users'), where('email', '==', rawInput), limit(5)))
+              : Promise.resolve({ docs: [] as any[] }),
+            getDocs(query(collection(db, 'users'), where('correo', '==', lowerInput), limit(5)))
+          ]);
+          const foundDoc =
+            snapEmailLower.docs[0] || snapEmailExact.docs[0] || snapCorreo.docs[0];
+          if (foundDoc) {
+            const data = foundDoc.data() as Record<string, any>;
+            targetUser = {
+              id: foundDoc.id,
+              email: String(data.email || data.correo || rawInput).trim(),
+              nombre: String(data.nombre || data.displayName || data.razonSocial || '').trim(),
+              ruc: String(data.ruc || data.empresaRuc || '').trim(),
+              rol: String(data.rol || data.role || data.perfil || '').trim(),
+              sifenEstado: String(data.sifenEstado || '').trim().toLowerCase()
+            };
+          }
+        }
+      } else {
+        // Buscar directamente por UID en users/{uid}
+        const directSnap = await getDoc(doc(db, 'users', rawInput));
+        if (directSnap.exists()) {
+          const data = directSnap.data() as Record<string, any>;
+          targetUser = {
+            id: directSnap.id,
+            email: String(data.email || data.correo || '').trim(),
+            nombre: String(data.nombre || data.displayName || data.razonSocial || '').trim(),
+            ruc: String(data.ruc || data.empresaRuc || '').trim(),
+            rol: String(data.rol || data.role || data.perfil || '').trim(),
+            sifenEstado: String(data.sifenEstado || '').trim().toLowerCase()
+          };
+        }
+      }
+
+      if (!targetUser) {
+        setQuickUnlockError(
+          'No se encontró ningún usuario en Firestore con ese correo o UID. Verificá que el cliente ya haya iniciado sesión en O.L.G.A.'
+        );
+        return;
+      }
+
+      await updateDoc(doc(db, 'users', targetUser.id), {
+        ruc: quickUnlockModal.ruc,
+        empresaRuc: quickUnlockModal.ruc,
+        sifenEstado: quickUnlockModal.targetEstado,
+        updatedAt: serverTimestamp()
+      });
+
+      const updatedUser: UsuarioResumen = {
+        ...targetUser,
+        ruc: quickUnlockModal.ruc,
+        sifenEstado: quickUnlockModal.targetEstado
+      };
+
+      setUsuarios((prev) => {
+        const exists = prev.some((u) => u.id === updatedUser.id);
+        const next = exists
+          ? prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
+          : [...prev, updatedUser];
+        return next.sort((a, b) =>
+          (a.email || a.nombre || a.id).localeCompare(b.email || b.nombre || b.id, 'es', {
+            sensitivity: 'base'
+          })
+        );
+      });
+
+      const wasProd = quickUnlockModal.targetEstado === 'prod';
+      setQuickUnlockModal(null);
+      setQuickUnlockInput('');
+      mostrarToastSolicitud(
+        'success',
+        wasProd
+          ? 'SIFEN aprobado en Producción · Módulo desbloqueado para el cliente'
+          : `Cliente vinculado y sifenEstado actualizado a 'test'`
+      );
+    } catch (err: any) {
+      console.error('Error vinculando cliente manualmente para desbloqueo SIFEN:', err);
+      setQuickUnlockError(
+        err?.message || 'No se pudo actualizar el documento del usuario en Firestore.'
+      );
+    } finally {
+      setQuickUnlockLoading(false);
     }
   };
 
@@ -1096,19 +1734,31 @@ export const SuperAdminOnboarding: React.FC = () => {
   const vincularUsuarioAEmpresa = async (usuario: UsuarioResumen, empresa: EmpresaSifenDoc) => {
     setVinculandoUserId(usuario.id);
     setLinkFeedback(null);
+    const nextSifenEstado: 'prod' | 'test' = empresa.ambiente === 'prod' ? 'prod' : 'test';
     try {
       await updateDoc(doc(db, 'users', usuario.id), {
         ruc: empresa.ruc,
         empresaRuc: empresa.ruc,
+        sifenEstado: nextSifenEstado,
         updatedAt: serverTimestamp()
       });
       setUsuarios((prev) =>
-        prev.map((u) => (u.id === usuario.id ? { ...u, ruc: empresa.ruc } : u))
+        prev.map((u) =>
+          u.id === usuario.id
+            ? { ...u, ruc: empresa.ruc, sifenEstado: nextSifenEstado }
+            : u
+        )
       );
       setLinkFeedback({
         type: 'success',
-        text: `Usuario ${usuario.email || usuario.nombre || usuario.id} vinculado al RUC ${empresa.ruc}.`
+        text: `Usuario ${usuario.email || usuario.nombre || usuario.id} vinculado al RUC ${empresa.ruc} (sifenEstado: ${nextSifenEstado}).`
       });
+      if (nextSifenEstado === 'prod') {
+        mostrarToastSolicitud(
+          'success',
+          'SIFEN aprobado en Producción · Módulo desbloqueado para el cliente'
+        );
+      }
     } catch (err: any) {
       console.error('Error vinculando usuario a empresa SIFEN:', err);
       setLinkFeedback({
@@ -1286,6 +1936,106 @@ export const SuperAdminOnboarding: React.FC = () => {
     }
   };
 
+  // Acciones del menú ⋮ de Solicitudes Recibidas
+  const abrirModalEditarSolicitud = (sol: SolicitudVendedorSifen) => {
+    setOpenSolicitudMenuId(null);
+    setEditSolicitudError(null);
+    setEditModalSolicitud(sol);
+  };
+
+  const guardarCambiosSolicitud = async (
+    sol: SolicitudVendedorSifen,
+    payload: EditSolicitudPayload
+  ) => {
+    setSavingEditSolicitud(true);
+    setEditSolicitudError(null);
+    try {
+      const notasLimpias = payload.notasVendedor.trim();
+      await updateDoc(doc(db, 'sifen_onboarding_solicitudes', sol.id), {
+        ruc: payload.ruc.trim(),
+        razonSocial: payload.razonSocial.trim(),
+        ambiente: payload.ambiente,
+        timbradoNumero: payload.timbradoNumero.trim(),
+        timbradoFecha: payload.timbradoFecha.trim(),
+        correo: payload.correo.trim(),
+        telefono: payload.telefono.trim(),
+        direccion: payload.direccion.trim(),
+        notas: notasLimpias,
+        vendedorNombre: notasLimpias,
+        updatedAt: serverTimestamp()
+      });
+      setEditModalSolicitud(null);
+      mostrarToastSolicitud('success', `Solicitud ${payload.ruc.trim() || sol.token} actualizada en Firestore.`);
+    } catch (err: any) {
+      console.error('Error actualizando solicitud en sifen_onboarding_solicitudes:', err);
+      setEditSolicitudError(
+        err?.message || 'No se pudieron guardar los cambios de la solicitud en Firestore.'
+      );
+    } finally {
+      setSavingEditSolicitud(false);
+    }
+  };
+
+  const copiarResumenVendedor = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setShareCopiedRecently(true);
+      mostrarToastSolicitud('success', 'Resumen para el vendedor copiado al portapapeles.');
+      window.setTimeout(() => setShareCopiedRecently(false), 2400);
+    } catch {
+      mostrarToastSolicitud('error', 'No se pudo copiar automáticamente; podés copiar el texto desde la vista previa.');
+    }
+  };
+
+  const abrirPasarDatosVendedor = async (sol: SolicitudVendedorSifen) => {
+    setOpenSolicitudMenuId(null);
+    const resumen = buildResumenVendedorSolicitud(sol, window.location.origin);
+    setShareModalText(resumen);
+    setShareModalSolicitud(sol);
+    await copiarResumenVendedor(resumen);
+  };
+
+  const abrirModalEliminarSolicitud = (sol: SolicitudVendedorSifen) => {
+    setOpenSolicitudMenuId(null);
+    setDeleteSolicitudError(null);
+    setDeleteModalSolicitud(sol);
+  };
+
+  const confirmarEliminarSolicitud = async (sol: SolicitudVendedorSifen) => {
+    setDeletingSolicitud(true);
+    setDeleteSolicitudError(null);
+    try {
+      // Si tenía certificado temporal en Storage y NO está vinculado a una empresa registrada/activa, intentar borrarlo sin bloquear
+      const storagePath = sol.certificadoStoragePath.trim();
+      if (storagePath) {
+        const usadoPorEmpresa = empresas.some(
+          (emp) => emp.rutaCertificadoStorage.trim() === storagePath
+        );
+        if (!usadoPorEmpresa) {
+          try {
+            await deleteObject(ref(storage, storagePath));
+          } catch (storageErr) {
+            console.warn(
+              'No se pudo eliminar el certificado temporal en Storage (continuando borrado de la solicitud):',
+              storageErr
+            );
+          }
+        }
+      }
+
+      await deleteDoc(doc(db, 'sifen_onboarding_solicitudes', sol.id));
+      setDeleteModalSolicitud(null);
+      mostrarToastSolicitud('success', `Solicitud ${sol.ruc || sol.token} eliminada correctamente.`);
+    } catch (err: any) {
+      console.error('Error eliminando solicitud de sifen_onboarding_solicitudes:', err);
+      setDeleteSolicitudError(
+        err?.message || 'No se pudo eliminar la solicitud en Firestore. Verificá tu conexión.'
+      );
+    } finally {
+      setDeletingSolicitud(false);
+    }
+  };
+
   const solicitudesEnProcesoCount = solicitudesExternas.filter((s) => s.estado === 'EN_PROCESO').length;
 
   return (
@@ -1394,20 +2144,85 @@ export const SuperAdminOnboarding: React.FC = () => {
                     </p>
                     <p className="text-[11px] text-slate-400 truncate">
                       Token: <span className="font-mono text-slate-300">{sol.token}</span>
-                      {sol.vendedorNombre ? ` · Vendedor: ${sol.vendedorNombre}` : ''}
+                      {sol.vendedorNombre || sol.notas
+                        ? ` · Vendedor: ${sol.vendedorNombre || sol.notas}`
+                        : ''}
                     </p>
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 border ${
-                      sol.estado === 'EN_PROCESO'
-                        ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                        : sol.estado === 'APROBADO'
-                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                        : 'bg-slate-900 border-gray-700 text-slate-400'
-                    }`}
-                  >
-                    {sol.estado}
-                  </span>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 border ${
+                        sol.estado === 'EN_PROCESO'
+                          ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                          : sol.estado === 'APROBADO'
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          : 'bg-slate-900 border-gray-700 text-slate-400'
+                      }`}
+                    >
+                      {sol.estado}
+                    </span>
+
+                    {/* Menú desplegable de 3 puntos verticales (⋮) */}
+                    <div className="relative" data-solicitud-menu-root>
+                      <button
+                        type="button"
+                        aria-label="Opciones de solicitud"
+                        aria-haspopup="menu"
+                        aria-expanded={openSolicitudMenuId === sol.id}
+                        onClick={() =>
+                          setOpenSolicitudMenuId((prev) => (prev === sol.id ? null : sol.id))
+                        }
+                        className={`p-1 rounded-lg border transition-colors cursor-pointer ${
+                          openSolicitudMenuId === sol.id
+                            ? 'bg-slate-800 border-gray-600 text-white'
+                            : 'bg-slate-900/70 hover:bg-slate-800 border-gray-800 hover:border-gray-700 text-slate-400 hover:text-white'
+                        }`}
+                        title="Más opciones"
+                      >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </button>
+
+                      {openSolicitudMenuId === sol.id && (
+                        <div
+                          role="menu"
+                          className="absolute right-0 mt-1.5 w-52 rounded-xl bg-[#0F172A] border border-gray-700/90 shadow-2xl py-1.5 z-30"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => abrirModalEditarSolicitud(sol)}
+                            className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/90 hover:text-white flex items-center gap-2 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                            <span>Editar solicitud</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void abrirPasarDatosVendedor(sol)}
+                            className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/90 hover:text-white flex items-center gap-2 transition-colors cursor-pointer"
+                          >
+                            <Send className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span>Pasar datos al vendedor</span>
+                          </button>
+
+                          <div className="my-1 border-t border-gray-800" />
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => abrirModalEliminarSolicitud(sol)}
+                            className="w-full px-3 py-2 text-left text-xs text-rose-400 hover:bg-rose-950/50 hover:text-rose-300 flex items-center gap-2 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Eliminar solicitud</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 font-mono">
@@ -1584,10 +2399,15 @@ export const SuperAdminOnboarding: React.FC = () => {
                                 <span
                                   key={u.id}
                                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 text-[10px]"
-                                  title={`Usuario vinculado (${u.id})`}
+                                  title={`Usuario vinculado (${u.id}) · sifenEstado: ${u.sifenEstado || 'no_activado'}`}
                                 >
                                   <Users className="w-2.5 h-2.5 shrink-0" />
-                                  <span className="truncate max-w-[160px]">{u.email || u.nombre || u.id}</span>
+                                  <span className="truncate max-w-[140px]">{u.email || u.nombre || u.id}</span>
+                                  {u.sifenEstado === 'prod' && (
+                                    <span className="px-1 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[9px] uppercase">
+                                      PROD
+                                    </span>
+                                  )}
                                 </span>
                               ))}
                             </div>
@@ -1646,41 +2466,64 @@ export const SuperAdminOnboarding: React.FC = () => {
                         </td>
 
                         <td className="py-3 px-3 align-top text-right">
-                          <div className="flex flex-col xl:flex-row items-end xl:items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => iniciarEdicionEmpresa(emp)}
-                              className="px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/35 text-blue-200 font-semibold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
-                              title="Precargar datos para editar o pasar a Producción"
-                            >
-                              <Pencil className="w-3 h-3" />
-                              <span>Editar / Pasar a Prod</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => abrirModalTestSifen(emp)}
-                              disabled={testingRuc === emp.ruc}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/35 text-emerald-200 font-semibold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50"
-                              title="Ejecutar prueba de conexión/emisión contra olga-sifen-api"
-                            >
-                              {testingRuc === emp.ruc ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Play className="w-3 h-3" />
+                          <div className="flex flex-col items-end gap-1.5">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              {!(
+                                emp.ambiente === 'prod' &&
+                                vinculados.length > 0 &&
+                                vinculados.every((u) => u.sifenEstado === 'prod')
+                              ) && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleAprobarYDesbloquearProd(emp)}
+                                  disabled={approvingProdEmpresaId === emp.id}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/40 text-white font-bold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50"
+                                  title="Pasar a Producción en empresas/{ruc} y desbloquear sifenEstado='prod' en la cuenta del cliente"
+                                >
+                                  {approvingProdEmpresaId === emp.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Unlock className="w-3 h-3" />
+                                  )}
+                                  <span>Aprobar y desbloquear SIFEN (Prod)</span>
+                                </button>
                               )}
-                              <span>Ejecutar Test SIFEN</span>
-                            </button>
 
-                            <button
-                              type="button"
-                              onClick={() => abrirModalVincularUsuario(emp)}
-                              className="px-2.5 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/35 text-purple-200 font-semibold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
-                              title="Vincular este RUC a un usuario en Firestore"
-                            >
-                              <Link2 className="w-3 h-3" />
-                              <span>Vincular Usuario</span>
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() => iniciarEdicionEmpresa(emp)}
+                                className="px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/35 text-blue-200 font-semibold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
+                                title="Precargar datos para editar o pasar a Producción"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Editar / Pasar a Prod</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => abrirModalTestSifen(emp)}
+                                disabled={testingRuc === emp.ruc}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/35 text-emerald-200 font-semibold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50"
+                                title="Ejecutar prueba de conexión/emisión contra olga-sifen-api"
+                              >
+                                {testingRuc === emp.ruc ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Play className="w-3 h-3" />
+                                )}
+                                <span>Ejecutar Test SIFEN</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => abrirModalVincularUsuario(emp)}
+                                className="px-2.5 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/35 text-purple-200 font-semibold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
+                                title="Vincular este RUC a un usuario en Firestore"
+                              >
+                                <Link2 className="w-3 h-3" />
+                                <span>Vincular Usuario</span>
+                              </button>
+                            </div>
                           </div>
                         </td>
                       </tr>
@@ -1779,6 +2622,25 @@ export const SuperAdminOnboarding: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap gap-1.5">
+                      {!(
+                        emp.ambiente === 'prod' &&
+                        vinculados.length > 0 &&
+                        vinculados.every((u) => u.sifenEstado === 'prod')
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => void handleAprobarYDesbloquearProd(emp)}
+                          disabled={approvingProdEmpresaId === emp.id}
+                          className="w-full py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/40 text-white font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {approvingProdEmpresaId === emp.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Unlock className="w-3.5 h-3.5" />
+                          )}
+                          <span>Aprobar y desbloquear SIFEN (Prod)</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => iniciarEdicionEmpresa(emp)}
@@ -2456,8 +3318,14 @@ export const SuperAdminOnboarding: React.FC = () => {
       {/* MODAL: EJECUTAR TEST SIFEN                                        */}
       {/* ================================================================= */}
       {testModalEmpresa && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#0B1120] border border-gray-800 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => cerrarModalTestSifen()}
+        >
+          <div
+            className="bg-[#0B1120] border border-gray-800 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="px-5 py-4 border-b border-gray-800 flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm md:text-base font-bold text-white flex items-center gap-2">
@@ -2471,8 +3339,9 @@ export const SuperAdminOnboarding: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setTestModalEmpresa(null)}
+                onClick={() => cerrarModalTestSifen()}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Cerrar modal"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2502,103 +3371,255 @@ export const SuperAdminOnboarding: React.FC = () => {
                     type="text"
                     value={testEndpointPath}
                     onChange={(e) => setTestEndpointPath(e.target.value)}
-                    placeholder="/api/admin/test-sifen"
+                    placeholder="/api/sifen/enviar-set-prueba"
                     className="w-full h-9 px-3 bg-slate-950 border border-gray-800 rounded-lg text-slate-200 font-mono text-xs focus:outline-none focus:border-blue-500"
                   />
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <span className="text-[11px] text-slate-500 font-mono truncate">
-                  POST {SIFEN_API_BASE}
-                  {testEndpointPath.startsWith('/') ? testEndpointPath : `/${testEndpointPath}`}
+                  POST {buildFullSifenUrl(SIFEN_API_BASE, testEndpointPath || DEFAULT_TEST_ENDPOINT_PATH)}
                 </span>
-                <button
-                  type="button"
-                  disabled={testingRuc === testModalEmpresa.ruc}
-                  onClick={() =>
-                    void ejecutarTestSifen(
-                      testModalEmpresa,
-                      formState.llaveMaestra,
-                      testEndpointPath
-                    )
-                  }
-                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
-                >
-                  {testingRuc === testModalEmpresa.ruc ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Ejecutando...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5" />
-                      <span>Ejecutar prueba</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={testingRuc === testModalEmpresa.ruc}
+                    onClick={() =>
+                      void ejecutarTestSifen(
+                        testModalEmpresa,
+                        formState.llaveMaestra,
+                        testEndpointPath,
+                        { mockResponse: true }
+                      )
+                    }
+                    className="px-3.5 py-2 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/45 text-blue-100 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    {testingRuc === testModalEmpresa.ruc && testingMode === 'mock' ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Generando vista previa...</span>
+                      </>
+                    ) : (
+                      <>
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>Vista previa PDF (sin enviar a SET)</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={testingRuc === testModalEmpresa.ruc}
+                    onClick={() =>
+                      void ejecutarTestSifen(
+                        testModalEmpresa,
+                        formState.llaveMaestra,
+                        testEndpointPath
+                      )
+                    }
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    {testingRuc === testModalEmpresa.ruc && testingMode !== 'mock' ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Ejecutando...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Ejecutar prueba</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               {testingRuc === testModalEmpresa.ruc && (
                 <div className="p-6 rounded-xl bg-slate-950/70 border border-gray-800 flex items-center justify-center gap-2 text-slate-300">
                   <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-                  <span>Consultando a olga-sifen-api y esperando respuesta de SIFEN...</span>
+                  <span>
+                    {testingMode === 'mock'
+                      ? 'Generando vista previa PDF en olga-sifen-api (sin enviar a SET)...'
+                      : 'Consultando a olga-sifen-api y esperando respuesta de SIFEN...'}
+                  </span>
                 </div>
               )}
 
-              {testResult && (
-                <div
-                  className={`rounded-xl border p-4 space-y-3 ${
-                    testResult.ok
-                      ? 'bg-emerald-950/35 border-emerald-500/40'
-                      : 'bg-rose-950/35 border-rose-500/40'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {testResult.ok ? (
-                        <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-                      ) : (
-                        <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
-                      )}
-                      <div>
-                        <p className="font-bold text-white text-sm">
-                          {testResult.ok ? 'Respuesta SIFEN Exitosa' : 'Error en Test SIFEN'}
-                        </p>
-                        <p className="text-[11px] text-slate-300 mt-0.5">{testResult.mensaje}</p>
+              {testResult && (() => {
+                const fullPdfHref =
+                  testPdfBlobUrl ||
+                  (testResult.enlaceDescargaPdf
+                    ? buildFullSifenUrl(SIFEN_API_BASE, testResult.enlaceDescargaPdf)
+                    : '');
+                const hasPdf = Boolean(
+                  testPdfBlobUrl || testResult.pdfBase64 || testResult.enlaceDescargaPdf
+                );
+                const isApproved = testResult.statusKind === 'approved';
+                const isWarning = testResult.statusKind === 'warning';
+
+                const cardClasses = isApproved
+                  ? 'bg-emerald-950/35 border-emerald-500/45'
+                  : isWarning
+                  ? 'bg-amber-950/35 border-amber-500/45'
+                  : 'bg-rose-950/35 border-rose-500/45';
+
+                const badgeClasses = isApproved
+                  ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                  : isWarning
+                  ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                  : 'bg-rose-500/20 border-rose-400/40 text-rose-200';
+
+                const statusHeading = testResult.isMockPreview && isApproved
+                  ? 'Vista previa PDF lista (sin envío a SET)'
+                  : isApproved
+                  ? `Aprobado por SIFEN · ${testResult.transmisionCodigo || '0260'}`
+                  : isWarning
+                  ? `Rechazado por SIFEN · ${testResult.transmisionCodigo}`
+                  : 'Error en Test SIFEN';
+
+                return (
+                  <div className="space-y-3">
+                    {/* Botones grandes para PDF arriba del resultado */}
+                    {hasPdf && (
+                      <div className="p-3.5 rounded-xl bg-slate-950/90 border border-blue-500/40 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-8 h-8 rounded-lg bg-blue-500/15 border border-blue-400/35 flex items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4 text-blue-300" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white">
+                                Factura PDF generada (KuDE)
+                              </p>
+                              <p className="text-[11px] text-slate-400 font-mono truncate">
+                                factura_prueba.pdf
+                              </p>
+                            </div>
+                          </div>
+                          {testResult.isMockPreview && (
+                            <span className="px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-400/35 text-blue-200 font-mono text-[10px] font-bold shrink-0">
+                              MOCK · SIN SET
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {fullPdfHref && (
+                            <a
+                              href={fullPdfHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="h-11 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors shadow-sm"
+                            >
+                              <ExternalLink className="w-4 h-4 shrink-0" />
+                              <span>Ver Factura PDF</span>
+                            </a>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={downloadingTestPdf}
+                            onClick={() => void descargarPdfTestSifen(testResult)}
+                            className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors shadow-sm"
+                          >
+                            {downloadingTestPdf ? (
+                              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                            ) : (
+                              <Download className="w-4 h-4 shrink-0" />
+                            )}
+                            <span>Descargar PDF</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tarjeta corta de resumen visual arriba del JSON */}
+                    <div className={`rounded-xl border p-4 space-y-3 ${cardClasses}`}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          {isApproved ? (
+                            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                          ) : isWarning ? (
+                            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-bold text-white text-sm">{statusHeading}</p>
+                              <span
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold ${badgeClasses}`}
+                              >
+                                {testResult.isMockPreview && isApproved
+                                  ? 'VISTA PREVIA'
+                                  : isApproved
+                                  ? 'APROBADO'
+                                  : isWarning
+                                  ? 'RECHAZADO'
+                                  : 'ERROR'}
+                              </span>
+                            </div>
+
+                            {testResult.mensaje && (
+                              <p className="text-xs text-slate-200 leading-snug">
+                                {testResult.mensaje}
+                              </p>
+                            )}
+
+                            {!isApproved && testResult.errorDetalle && (
+                              <p className="text-[11px] text-rose-200/90 bg-black/30 border border-rose-500/25 rounded-lg px-2.5 py-1.5 leading-snug">
+                                <strong className="font-semibold text-rose-300">Detalle: </strong>
+                                {testResult.errorDetalle}
+                              </p>
+                            )}
+
+                            {!isApproved &&
+                              (testResult.transmisionCodigo || testResult.transmisionMensaje) && (
+                                <p className="text-[11px] text-amber-200/95 bg-black/30 border border-amber-500/25 rounded-lg px-2.5 py-1.5 font-mono leading-snug">
+                                  SIFEN [{testResult.transmisionCodigo || '—'}]:{' '}
+                                  <span className="font-sans">
+                                    {testResult.transmisionMensaje || 'Sin mensaje de transmisión'}
+                                  </span>
+                                </p>
+                              )}
+                          </div>
+                        </div>
+
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          {testResult.httpStatus ? `HTTP ${testResult.httpStatus} · ` : ''}
+                          {testResult.executedAt}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-black/40 border border-white/10 rounded-lg p-3 font-mono text-[11px]">
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">Código SIFEN</span>
+                          <span className="text-white font-bold">
+                            {testResult.transmisionCodigo || testResult.codigo || '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">CDC</span>
+                          <span className="text-emerald-300 break-all">{testResult.cdc || '—'}</span>
+                        </div>
                       </div>
                     </div>
-                    <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                      {testResult.httpStatus ? `HTTP ${testResult.httpStatus} · ` : ''}
-                      {testResult.executedAt}
-                    </span>
-                  </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-black/40 border border-white/10 rounded-lg p-3 font-mono text-[11px]">
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">Código SIFEN</span>
-                      <span className="text-white font-bold">{testResult.codigo || '—'}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">CDC</span>
-                      <span className="text-emerald-300 break-all">{testResult.cdc || '—'}</span>
-                    </div>
+                    {/* Detalle JSON */}
+                    {testResult.rawPayload !== undefined && (
+                      <div className="rounded-xl border border-gray-800 bg-slate-950/60 p-3.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          Detalle de respuesta (JSON)
+                        </p>
+                        <pre className="p-3 rounded-lg bg-black/60 border border-gray-800 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-56 whitespace-pre-wrap break-words">
+                          {formatSifenPayloadForDisplay(testResult.rawPayload)}
+                        </pre>
+                      </div>
+                    )}
                   </div>
-
-                  {testResult.rawPayload !== undefined && (
-                    <div>
-                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                        Detalle de respuesta
-                      </p>
-                      <pre className="p-3 rounded-lg bg-black/60 border border-gray-800 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-56 whitespace-pre-wrap break-words">
-                        {typeof testResult.rawPayload === 'string'
-                          ? testResult.rawPayload
-                          : JSON.stringify(testResult.rawPayload, null, 2)}
-                      </pre>
-                    </div>
-                  )}
-                </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -2753,6 +3774,166 @@ export const SuperAdminOnboarding: React.FC = () => {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODALES DEL MENÚ ⋮ DE SOLICITUDES RECIBIDAS                       */}
+      {/* ================================================================= */}
+      {editModalSolicitud && (
+        <EditSolicitudModal
+          solicitud={editModalSolicitud}
+          saving={savingEditSolicitud}
+          error={editSolicitudError}
+          onClose={() => setEditModalSolicitud(null)}
+          onSave={guardarCambiosSolicitud}
+        />
+      )}
+
+      {shareModalSolicitud && (
+        <ShareVendorModal
+          solicitud={shareModalSolicitud}
+          initialText={shareModalText}
+          copiedRecently={shareCopiedRecently}
+          onCopy={copiarResumenVendedor}
+          onClose={() => setShareModalSolicitud(null)}
+        />
+      )}
+
+      {deleteModalSolicitud && (
+        <DeleteSolicitudModal
+          solicitud={deleteModalSolicitud}
+          deleting={deletingSolicitud}
+          error={deleteSolicitudError}
+          onClose={() => setDeleteModalSolicitud(null)}
+          onConfirm={confirmarEliminarSolicitud}
+        />
+      )}
+
+      {/* Modal rápido: Vincular correo o UID cuando no se encontró usuario automático por RUC */}
+      {quickUnlockModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !quickUnlockLoading && setQuickUnlockModal(null)}
+        >
+          <div
+            className="w-full max-w-md bg-[#0B1120] border border-slate-700 rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>
+                    {quickUnlockModal.targetEstado === 'prod'
+                      ? 'Vincular y Desbloquear SIFEN (Prod)'
+                      : 'Vincular cuenta de cliente (Test)'}
+                  </span>
+                </div>
+                <h3 className="text-sm font-bold text-white">
+                  No se encontró un usuario vinculado al RUC {quickUnlockModal.ruc}
+                </h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {quickUnlockModal.razonSocial || 'Empresa SIFEN'} ya quedó actualizada en{' '}
+                  <strong className="text-slate-200">{quickUnlockModal.targetEstado.toUpperCase()}</strong>. Ingresá el correo o UID del cliente para vincular su RUC y actualizar su <code className="text-emerald-300">sifenEstado</code> ahora mismo.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={quickUnlockLoading}
+                onClick={() => setQuickUnlockModal(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleGuardarVinculoRapidoYDesbloquear} className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Correo electrónico o UID del cliente
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={quickUnlockInput}
+                  onChange={(e) => {
+                    setQuickUnlockInput(e.target.value);
+                    if (quickUnlockError) setQuickUnlockError(null);
+                  }}
+                  placeholder="Ej: cliente@estudio.com.py o UID de Firebase"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              {quickUnlockError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>{quickUnlockError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={quickUnlockLoading}
+                  onClick={() => setQuickUnlockModal(null)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-slate-300 cursor-pointer"
+                >
+                  Omitir por ahora
+                </button>
+                <button
+                  type="submit"
+                  disabled={quickUnlockLoading}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {quickUnlockLoading ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Vinculando...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="w-3.5 h-3.5" />
+                      <span>
+                        {quickUnlockModal.targetEstado === 'prod'
+                          ? 'Vincular y desbloquear en Prod'
+                          : 'Vincular y actualizar a Test'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Toast flotante de confirmación */}
+      {solicitudToast && (
+        <div
+          role="status"
+          className={`fixed bottom-5 right-5 z-[60] max-w-sm px-4 py-3 rounded-xl border shadow-2xl text-xs flex items-center gap-2.5 ${
+            solicitudToast.type === 'success'
+              ? 'bg-[#0B1120] border-emerald-500/45 text-emerald-200'
+              : 'bg-[#0B1120] border-rose-500/45 text-rose-200'
+          }`}
+        >
+          {solicitudToast.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          )}
+          <span className="leading-snug">{solicitudToast.message}</span>
+          <button
+            type="button"
+            onClick={() => setSolicitudToast(null)}
+            className="p-0.5 rounded text-slate-400 hover:text-white cursor-pointer ml-1"
+            aria-label="Cerrar aviso"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
     </div>

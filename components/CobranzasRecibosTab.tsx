@@ -13,6 +13,7 @@ import {
   getDoc,
   setDoc,
   serverTimestamp,
+  arrayUnion,
 } from 'firebase/firestore';
 import { jsPDF } from 'jspdf';
 import {
@@ -39,6 +40,9 @@ import {
   CheckCircle2,
   Link2,
   Plus,
+  FileText,
+  ExternalLink,
+  ShieldCheck,
 } from 'lucide-react';
 import { auth, db } from '../services/auth';
 import { useWorkspace } from '../hooks/useWorkspace';
@@ -49,12 +53,29 @@ import {
 } from '../services/dnitService';
 import { downloadPdfFromBase64, sanitizePdfFileName } from '../services/pdfExport';
 import { WhatsAppSendModal } from './WhatsAppSendModal';
+import {
+  FacturaElectronicaSifenPanel,
+  FacturaPrefillFromRecibos,
+  FacturaSifenRecord,
+  SifenEstadoCuenta,
+  normalizeSifenEstado,
+  buildFullSifenPdfUrl,
+  buildWhatsappFacturaHref,
+  formatGs,
+  DNIT_CONSULTA_BASE,
+} from './FacturaElectronicaSifenPanel';
 import { Persona, Expediente, GlobalConfig, formatDocClean } from '../types';
+import { PresupuestoToCobranzasPayload } from '../types/presupuesto';
 
 export type MonedaRecibo = 'PYG' | 'USD' | 'BRL';
 export type MedioPagoRecibo = 'Efectivo' | 'Transferencia' | 'Cheque' | 'Depósito';
 export type ModalidadPagoRecibo = '' | 'parcial' | 'total';
 export type EstadoCuentaFactura = '' | 'parcial' | 'cancelada';
+export type EstadoFacturacionRecibo =
+  | 'pendiente_facturar'
+  | 'facturado'
+  | 'abono_credito'
+  | 'reembolso_tasas';
 
 export interface MembreteSnapshot {
   nombre: string;
@@ -96,6 +117,11 @@ export interface ReciboOlga {
   incluirMembrete: boolean;
   membreteSnapshot: MembreteSnapshot;
   estado: 'emitido' | 'anulado';
+  estadoFacturacion?: EstadoFacturacionRecibo;
+  soloReembolsoTasas?: boolean;
+  facturaId?: string | null;
+  facturaNumero?: string;
+  facturaCdc?: string;
   anuladoAt?: string | null;
   anuladoPor?: string | null;
   motivoAnulacion?: string | null;
@@ -109,6 +135,46 @@ export interface ReciboOlga {
   createdAt?: any;
 }
 
+const VALID_ESTADOS_FACTURACION: ReadonlySet<string> = new Set([
+  'pendiente_facturar',
+  'facturado',
+  'abono_credito',
+  'reembolso_tasas',
+]);
+
+function resolveEstadoFacturacion(recibo: {
+  estadoFacturacion?: string;
+  soloReembolsoTasas?: boolean;
+  facturaCreditoNro?: string;
+  facturaId?: string | null;
+  facturaNumero?: string;
+  facturaCdc?: string;
+}): EstadoFacturacionRecibo {
+  if (recibo.estadoFacturacion && VALID_ESTADOS_FACTURACION.has(recibo.estadoFacturacion)) {
+    return recibo.estadoFacturacion as EstadoFacturacionRecibo;
+  }
+  if (recibo.soloReembolsoTasas) return 'reembolso_tasas';
+  if (recibo.facturaCreditoNro && recibo.facturaCreditoNro.trim()) return 'abono_credito';
+  if (recibo.facturaId || (recibo.facturaNumero && recibo.facturaNumero.trim()) || (recibo.facturaCdc && recibo.facturaCdc.trim())) {
+    return 'facturado';
+  }
+  return 'pendiente_facturar';
+}
+
+function normalizeClientIdentityKey(documento?: string, nombre?: string): string {
+  const docClean = String(documento || '')
+    .split('-')[0]
+    .replace(/[^\dA-Za-z]/g, '')
+    .trim()
+    .toLowerCase();
+  if (docClean.length >= 4) return `doc:${docClean}`;
+  const nomClean = String(nombre || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  return nomClean ? `nom:${nomClean}` : '';
+}
+
 export interface CobranzasRecibosTabProps {
   currentUser?: any;
   userData?: any;
@@ -119,6 +185,9 @@ export interface CobranzasRecibosTabProps {
   logoInstitucional?: string | null;
   canUseWhatsApp?: boolean;
   esPlanFull?: boolean;
+  isSuperAdmin?: boolean;
+  presupuestoPrefill?: PresupuestoToCobranzasPayload | null;
+  onConsumePresupuestoPrefill?: () => void;
 }
 
 interface ContratoVinculable {
@@ -1804,6 +1873,9 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
   expedientes = [],
   logoInstitucional,
   canUseWhatsApp: canUseWhatsAppProp,
+  isSuperAdmin = false,
+  presupuestoPrefill,
+  onConsumePresupuestoPrefill,
 }) => {
   // 1. Resolución transversal de Auth + Workspace (Titular y Operador)
   const [authUser, setAuthUser] = useState<User | null>(() => auth?.currentUser || null);
@@ -1902,12 +1974,46 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     perfilCopy.etiquetaRegistro,
   ]);
 
-  // 2. Estado de datos Firestore
+  // 2. Estado de datos Firestore y pestaña activa (Factura Electrónica SIFEN / Recibo de Dinero)
+  const [activeSubTab, setActiveSubTab] = useState<'factura_sifen' | 'recibo'>('factura_sifen');
   const [recibos, setRecibos] = useState<ReciboOlga[]>([]);
   const [loadingRecibos, setLoadingRecibos] = useState<boolean>(true);
   const [recibosError, setRecibosError] = useState<string | null>(null);
+  const [facturasSifen, setFacturasSifen] = useState<FacturaSifenRecord[]>([]);
+  const [loadingFacturasSifen, setLoadingFacturasSifen] = useState<boolean>(false);
+  const [filtroTipoHistorial, setFiltroTipoHistorial] = useState<
+    'todos' | 'facturas' | 'recibos' | 'pendientes_facturar' | 'creditos_saldo'
+  >('todos');
+  const [facturaPrefill, setFacturaPrefill] = useState<FacturaPrefillFromRecibos | null>(null);
+  const [presupuestoBanner, setPresupuestoBanner] = useState<{
+    modo: 'factura_sifen' | 'recibo_tasas';
+    referencia: string;
+  } | null>(null);
+  const [sifenResetNonce, setSifenResetNonce] = useState<number>(0);
+  const [selectedReciboIds, setSelectedReciboIds] = useState<string[]>([]);
+  const [selectionWarning, setSelectionWarning] = useState<string | null>(null);
   const [localPersonas, setLocalPersonas] = useState<Persona[]>([]);
   const [contratosVinculables, setContratosVinculables] = useState<ContratoVinculable[]>([]);
+
+  const effectiveSifenEstado = useMemo<SifenEstadoCuenta>(() => {
+    const rawEstado =
+      workspaceData?.sifenEstado ??
+      effectiveProfile?.sifenEstado ??
+      userData?.sifenEstado;
+    return normalizeSifenEstado(rawEstado);
+  }, [workspaceData?.sifenEstado, effectiveProfile?.sifenEstado, userData?.sifenEstado]);
+
+  const emisorRucSifen = useMemo(() => {
+    return String(
+      workspaceData?.ruc ||
+        workspaceData?.empresaRuc ||
+        effectiveProfile?.ruc ||
+        effectiveProfile?.empresaRuc ||
+        customBranding?.ruc ||
+        membreteWorkspace.ruc ||
+        ''
+    ).trim();
+  }, [workspaceData, effectiveProfile, customBranding, membreteWorkspace.ruc]);
 
   const personasDisponibles = useMemo(
     () => (Array.isArray(personas) && personas.length > 0 ? personas : localPersonas),
@@ -1936,6 +2042,8 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
   const [modoFacturaCredito, setModoFacturaCredito] = useState<'existente' | 'nueva'>('nueva');
   const [facturaCreditoNro, setFacturaCreditoNro] = useState<string>('');
   const [facturaCreditoTotalRaw, setFacturaCreditoTotalRaw] = useState<string>('');
+  const [facturaSifenSeleccionadaId, setFacturaSifenSeleccionadaId] = useState<string>('');
+  const [soloReembolsoTasas, setSoloReembolsoTasas] = useState<boolean>(false);
   const [modalidadPago, setModalidadPago] = useState<ModalidadPagoRecibo>('');
   const [vinculoSeleccionado, setVinculoSeleccionado] = useState<string>('');
 
@@ -1975,6 +2083,7 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
   } | null>(null);
 
   const historialSectionRef = useRef<HTMLDivElement | null>(null);
+  const formTopRef = useRef<HTMLDivElement | null>(null);
 
   // Escuchar sesión Firebase si no fue inyectada por props
   useEffect(() => {
@@ -2126,6 +2235,18 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
           incluirMembrete: typeof raw.incluirMembrete === 'boolean' ? raw.incluirMembrete : true,
           membreteSnapshot: raw.membreteSnapshot || membreteWorkspace,
           estado: raw.estado === 'anulado' ? 'anulado' : 'emitido',
+          estadoFacturacion: resolveEstadoFacturacion({
+            estadoFacturacion: raw.estadoFacturacion,
+            soloReembolsoTasas: Boolean(raw.soloReembolsoTasas),
+            facturaCreditoNro: String(raw.facturaCreditoNro || ''),
+            facturaId: raw.facturaId || null,
+            facturaNumero: String(raw.facturaNumero || ''),
+            facturaCdc: String(raw.facturaCdc || ''),
+          }),
+          soloReembolsoTasas: Boolean(raw.soloReembolsoTasas),
+          facturaId: raw.facturaId || null,
+          facturaNumero: String(raw.facturaNumero || ''),
+          facturaCdc: String(raw.facturaCdc || ''),
           anuladoAt: raw.anuladoAt || null,
           anuladoPor: raw.anuladoPor || null,
           motivoAnulacion: raw.motivoAnulacion || null,
@@ -2152,9 +2273,64 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     }
   };
 
+  // Cargar facturas electrónicas SIFEN desde la subcolección del workspace (`users/{wsId}/facturas_sifen`)
+  const cargarFacturasSifen = async (wsId: string) => {
+    if (!wsId || !db) {
+      setLoadingFacturasSifen(false);
+      return;
+    }
+    setLoadingFacturasSifen(true);
+    try {
+      const qFac = query(collection(db, 'users', wsId, 'facturas_sifen'), limit(200));
+      const snap = await getDocs(qFac);
+      const list: FacturaSifenRecord[] = snap.docs.map((d) => {
+        const raw = d.data() as any;
+        const monedaDoc =
+          raw.moneda === 'USD' || raw.moneda === 'BRL' || raw.moneda === 'PYG' ? raw.moneda : 'PYG';
+        return {
+          id: d.id,
+          cdc: String(raw.cdc || ''),
+          numeroDocumento: String(raw.numeroDocumento || ''),
+          protocolo: String(raw.protocolo || ''),
+          estadoSifen: String(raw.estadoSifen || 'Aprobado'),
+          fechaEmision: String(raw.fechaEmision || ''),
+          cliente: {
+            contribuyente: Boolean(raw.cliente?.contribuyente),
+            ruc: raw.cliente?.ruc ? String(raw.cliente.ruc) : undefined,
+            documentoTipo: Number(raw.cliente?.documentoTipo || 1),
+            documentoNumero: String(raw.cliente?.documentoNumero || ''),
+            razonSocial: String(raw.cliente?.razonSocial || 'Cliente'),
+            direccion: String(raw.cliente?.direccion || ''),
+            telefono: String(raw.cliente?.telefono || ''),
+            email: String(raw.cliente?.email || ''),
+          },
+          items: Array.isArray(raw.items) ? raw.items : [],
+          condicionVenta: raw.condicionVenta === 'Crédito' ? 'Crédito' : 'Contado',
+          medioPago: String(raw.medioPago || ''),
+          moneda: monedaDoc,
+          totalGeneral: Number(raw.totalGeneral || 0),
+          saldoPendiente: Number(raw.saldoPendiente ?? 0),
+          recibosVinculados: Array.isArray(raw.recibosVinculados) ? raw.recibosVinculados : [],
+          enlaceDescargaPdf: String(raw.enlaceDescargaPdf || ''),
+          workspaceId: String(raw.workspaceId || wsId),
+          creator_id: String(raw.creator_id || ''),
+          creator_name: String(raw.creator_name || ''),
+          createdAt: raw.createdAt,
+        };
+      });
+      list.sort((a, b) => String(b.fechaEmision).localeCompare(String(a.fechaEmision)));
+      setFacturasSifen(list);
+    } catch (err) {
+      console.error('Error cargando facturas_sifen:', err);
+    } finally {
+      setLoadingFacturasSifen(false);
+    }
+  };
+
   useEffect(() => {
     if (!targetWorkspaceId) return;
     void cargarRecibos(targetWorkspaceId);
+    void cargarFacturasSifen(targetWorkspaceId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetWorkspaceId]);
 
@@ -2305,6 +2481,44 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     );
   }, [resumenFacturasPorNro]);
 
+  // Facturas Electrónicas SIFEN a crédito con saldo pendiente > 0 (priorizando las del cliente activo)
+  const facturasSifenConSaldo = useMemo(() => {
+    return facturasSifen.filter((f) => Number(f.saldoPendiente || 0) > 0);
+  }, [facturasSifen]);
+
+  const clienteActivoKey = useMemo(
+    () => normalizeClientIdentityKey(pagadorDocumento, pagadorNombre),
+    [pagadorDocumento, pagadorNombre]
+  );
+
+  const { facturasSifenClienteConSaldo, facturasSifenOtrasConSaldo } = useMemo(() => {
+    if (!clienteActivoKey) {
+      return {
+        facturasSifenClienteConSaldo: facturasSifenConSaldo,
+        facturasSifenOtrasConSaldo: [] as FacturaSifenRecord[],
+      };
+    }
+    const delCliente: FacturaSifenRecord[] = [];
+    const otras: FacturaSifenRecord[] = [];
+    for (const f of facturasSifenConSaldo) {
+      const fKey = normalizeClientIdentityKey(
+        f.cliente.ruc || f.cliente.documentoNumero,
+        f.cliente.razonSocial
+      );
+      if (fKey && fKey === clienteActivoKey) delCliente.push(f);
+      else otras.push(f);
+    }
+    return {
+      facturasSifenClienteConSaldo: delCliente,
+      facturasSifenOtrasConSaldo: otras,
+    };
+  }, [facturasSifenConSaldo, clienteActivoKey]);
+
+  const facturaSifenSeleccionada = useMemo(
+    () => facturasSifen.find((f) => f.id === facturaSifenSeleccionadaId) || null,
+    [facturasSifen, facturaSifenSeleccionadaId]
+  );
+
   // Montos parseados según la moneda activa
   const montoNumerico = useMemo(() => parseMontoInput(montoRaw, moneda), [montoRaw, moneda]);
   const facturaCreditoTotalNumerico = useMemo(
@@ -2316,12 +2530,47 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
   const calculoFacturaCredito = useMemo(() => {
     if (origenDeuda !== 'factura_credito') return null;
     const nroClean = facturaCreditoNro.trim();
+    const pagoActual = montoNumerico;
+
+    if (facturaSifenSeleccionada) {
+      const totalFactura = Number(facturaSifenSeleccionada.totalGeneral || 0);
+      const saldoAntesDeEstePago = Math.max(
+        0,
+        roundMoney(Number(facturaSifenSeleccionada.saldoPendiente || 0), moneda)
+      );
+      const pagadoAnteriormente = Math.max(
+        0,
+        roundMoney(totalFactura - saldoAntesDeEstePago, moneda)
+      );
+      const nuevoSaldo = Math.max(0, roundMoney(saldoAntesDeEstePago - pagoActual, moneda));
+      const excedeSaldo =
+        totalFactura > 0 && pagoActual > saldoAntesDeEstePago + (moneda === 'PYG' ? 0 : 0.005);
+      const excedente = excedeSaldo ? roundMoney(pagoActual - saldoAntesDeEstePago, moneda) : 0;
+      const acumuladoPagado = roundMoney(pagadoAnteriormente + pagoActual, moneda);
+      const estadoCuenta: EstadoCuentaFactura =
+        totalFactura > 0 ? (nuevoSaldo <= 0 ? 'cancelada' : 'parcial') : '';
+
+      return {
+        nroClean: nroClean || facturaSifenSeleccionada.numeroDocumento || '',
+        existente: undefined,
+        cantidadPagosPrevios: facturaSifenSeleccionada.recibosVinculados.length,
+        totalFactura,
+        pagadoAnteriormente,
+        saldoAntesDeEstePago,
+        pagoActual,
+        nuevoSaldo,
+        excedeSaldo,
+        excedente,
+        acumuladoPagado,
+        estadoCuenta,
+      };
+    }
+
     const existente = nroClean ? resumenFacturasPorNro.get(nroClean.toUpperCase()) : undefined;
     const totalFactura =
       facturaCreditoTotalNumerico > 0 ? facturaCreditoTotalNumerico : existente?.totalFactura || 0;
     const pagadoAnteriormente = existente ? existente.pagadoAnterior : 0;
     const saldoAntesDeEstePago = Math.max(0, roundMoney(totalFactura - pagadoAnteriormente, moneda));
-    const pagoActual = montoNumerico;
     const nuevoSaldo = Math.max(0, roundMoney(totalFactura - pagadoAnteriormente - pagoActual, moneda));
     const excedeSaldo = totalFactura > 0 && pagoActual > saldoAntesDeEstePago + (moneda === 'PYG' ? 0 : 0.005);
     const excedente = excedeSaldo ? roundMoney(pagoActual - saldoAntesDeEstePago, moneda) : 0;
@@ -2347,6 +2596,7 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     origenDeuda,
     facturaCreditoNro,
     facturaCreditoTotalNumerico,
+    facturaSifenSeleccionada,
     resumenFacturasPorNro,
     montoNumerico,
     moneda,
@@ -2392,18 +2642,57 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
   const handleSeleccionarOrigenDeuda = (nuevoOrigen: 'contado' | 'factura_credito') => {
     setOrigenDeuda(nuevoOrigen);
     if (nuevoOrigen === 'factura_credito') {
+      setSoloReembolsoTasas(false);
       setModoFacturaCredito(facturasCreditoAbiertas.length > 0 ? 'existente' : 'nueva');
       setConceptoOpciones((prev) =>
         prev.includes('Factura a Crédito') ? prev : [...prev, 'Factura a Crédito']
       );
     } else {
+      setFacturaSifenSeleccionadaId('');
       setFacturaCreditoNro('');
       setFacturaCreditoTotalRaw('');
       setConceptoOpciones((prev) => prev.filter((item) => item !== 'Factura a Crédito'));
     }
   };
 
+  const handleSeleccionarFacturaSifenCredito = (facturaId: string) => {
+    setFacturaSifenSeleccionadaId(facturaId);
+    if (!facturaId) {
+      setFacturaCreditoNro('');
+      setFacturaCreditoTotalRaw('');
+      return;
+    }
+    const found = facturasSifen.find((f) => f.id === facturaId);
+    if (!found) return;
+
+    if (found.moneda !== moneda) {
+      const montoActual = parseMontoInput(montoRaw, moneda);
+      setMoneda(found.moneda);
+      setMontoRaw(montoActual > 0 ? formatMonto(montoActual, found.moneda) : '');
+      setMontoLetrasManual(false);
+      setMontoLetras(montoActual > 0 ? numeroAMonedaLetras(montoActual, found.moneda) : '');
+    }
+
+    const nroLabel = found.numeroDocumento || (found.cdc ? `CDC-${found.cdc.slice(-8)}` : found.id);
+    setFacturaCreditoNro(nroLabel);
+    setFacturaCreditoTotalRaw(formatMonto(found.totalGeneral, found.moneda));
+    setSoloReembolsoTasas(false);
+    setConceptoOpciones((prev) =>
+      prev.includes('Factura a Crédito') ? prev : [...prev, 'Factura a Crédito']
+    );
+
+    if (!pagadorNombre.trim() && found.cliente.razonSocial) {
+      setPagadorId(null);
+      setPagadorNombre(found.cliente.razonSocial);
+      setPagadorDocumento(found.cliente.ruc || found.cliente.documentoNumero || '');
+      setPagadorTelefono(found.cliente.telefono || '');
+      setPagadorEmail(found.cliente.email || '');
+      setPagadorDireccion(found.cliente.direccion || '');
+    }
+  };
+
   const handleSeleccionarFacturaAbierta = (keySeleccionada: string) => {
+    setFacturaSifenSeleccionadaId('');
     if (!keySeleccionada) {
       setFacturaCreditoNro('');
       setFacturaCreditoTotalRaw('');
@@ -2878,10 +3167,89 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     setModoFacturaCredito('nueva');
     setFacturaCreditoNro('');
     setFacturaCreditoTotalRaw('');
+    setFacturaSifenSeleccionadaId('');
+    setSoloReembolsoTasas(false);
     setModalidadPago('');
     setVinculoSeleccionado('');
     setRucFeedback(null);
     setFormFeedback(null);
+    setPresupuestoBanner(null);
+  };
+
+  // Precarga controlada al navegar desde el módulo de Presupuestos
+  useEffect(() => {
+    if (!presupuestoPrefill) return;
+
+    const referencia = [
+      presupuestoPrefill.presupuestoNumero,
+      presupuestoPrefill.presupuestoConcepto,
+    ]
+      .filter((part): part is string => Boolean(part && part.trim()))
+      .join(' · ');
+
+    if (presupuestoPrefill.modo === 'factura_sifen') {
+      setActiveSubTab('factura_sifen');
+      setFacturaPrefill({
+        key: presupuestoPrefill.key,
+        reciboIds: [],
+        reciboNumeros: [],
+        clienteDocumento: presupuestoPrefill.cliente.rucCi || '',
+        clienteNombre: presupuestoPrefill.cliente.razonSocial || '',
+        clienteDireccion: presupuestoPrefill.cliente.direccion || '',
+        clienteTelefono: presupuestoPrefill.cliente.telefono || '',
+        clienteEmail: presupuestoPrefill.cliente.email || '',
+        condicionVenta: presupuestoPrefill.condicionVenta || 'Contado',
+        moneda: 'PYG',
+        items: presupuestoPrefill.items,
+      });
+      setPresupuestoBanner({
+        modo: 'factura_sifen',
+        referencia,
+      });
+    } else if (presupuestoPrefill.modo === 'recibo_tasas') {
+      const montoTasas = Math.max(0, Math.round(presupuestoPrefill.montoTotalTasas || 0));
+      setActiveSubTab('recibo');
+      setMoneda('PYG');
+      setFecha(getTodayIso());
+      setPagadorId(null);
+      setPagadorDocumento(presupuestoPrefill.cliente.rucCi || '');
+      setPagadorNombre(presupuestoPrefill.cliente.razonSocial || '');
+      setPagadorDireccion(presupuestoPrefill.cliente.direccion || '');
+      setPagadorTelefono(presupuestoPrefill.cliente.telefono || '');
+      setPagadorEmail(presupuestoPrefill.cliente.email || '');
+      setOrigenDeuda('contado');
+      setModoFacturaCredito('nueva');
+      setFacturaSifenSeleccionadaId('');
+      setFacturaCreditoNro('');
+      setFacturaCreditoTotalRaw('');
+      setMontoRaw(montoTasas > 0 ? formatMonto(montoTasas, 'PYG') : '');
+      setMontoLetrasManual(false);
+      setMontoLetras(montoTasas > 0 ? numeroAMonedaLetras(montoTasas, 'PYG') : '');
+      setSaldoRaw('');
+      setConcepto(presupuestoPrefill.detalleTasas || '');
+      setConceptoOpciones([]);
+      setModalidadPago('');
+      setSoloReembolsoTasas(true);
+      setRucFeedback(null);
+      setFormFeedback(null);
+      setPresupuestoBanner({
+        modo: 'recibo_tasas',
+        referencia,
+      });
+    }
+
+    onConsumePresupuestoPrefill?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presupuestoPrefill?.key]);
+
+  const handleDescartarPresupuestoPrefill = () => {
+    if (presupuestoBanner?.modo === 'factura_sifen') {
+      setFacturaPrefill(null);
+      setSifenResetNonce((prev) => prev + 1);
+    } else if (presupuestoBanner?.modo === 'recibo_tasas') {
+      handleLimpiarFormulario();
+    }
+    setPresupuestoBanner(null);
   };
 
   // ============================================================================
@@ -2992,6 +3360,14 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
               .filter(Boolean)
               .join(' · '));
 
+      const estadoFacturacionAsignado: EstadoFacturacionRecibo = soloReembolsoTasas
+        ? 'reembolso_tasas'
+        : esFacturaCredito || Boolean(nroFacturaFinal)
+          ? 'abono_credito'
+          : 'pendiente_facturar';
+
+      const facturaVinculadaSifen = esFacturaCredito ? facturaSifenSeleccionada : null;
+
       const payloadFirestore = {
         numero: numeroAsignado,
         numeroFormateado,
@@ -3021,6 +3397,13 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
         incluirMembrete,
         membreteSnapshot: membreteWorkspace,
         estado: 'emitido' as const,
+        estadoFacturacion: estadoFacturacionAsignado,
+        soloReembolsoTasas,
+        facturaId: facturaVinculadaSifen ? facturaVinculadaSifen.id : null,
+        facturaNumero: facturaVinculadaSifen
+          ? facturaVinculadaSifen.numeroDocumento || nroFacturaFinal
+          : '',
+        facturaCdc: facturaVinculadaSifen ? facturaVinculadaSifen.cdc || '' : '',
         anuladoAt: null,
         anuladoPor: null,
         motivoAnulacion: null,
@@ -3035,6 +3418,39 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
       };
 
       const docRef = await addDoc(collection(db, 'recibos_olga'), payloadFirestore);
+
+      // Si el recibo abona una Factura Electrónica SIFEN a Crédito, descontar su saldoPendiente y vincular recibo
+      if (facturaVinculadaSifen && db) {
+        const nuevoSaldoSifen = Math.max(
+          0,
+          roundMoney(Number(facturaVinculadaSifen.saldoPendiente || 0) - montoNumerico, moneda)
+        );
+        try {
+          await updateDoc(
+            doc(db, 'users', targetWorkspaceId, 'facturas_sifen', facturaVinculadaSifen.id),
+            {
+              saldoPendiente: nuevoSaldoSifen,
+              recibosVinculados: arrayUnion(docRef.id),
+            }
+          );
+          setFacturasSifen((prev) =>
+            prev.map((f) =>
+              f.id === facturaVinculadaSifen.id
+                ? {
+                    ...f,
+                    saldoPendiente: nuevoSaldoSifen,
+                    recibosVinculados: f.recibosVinculados.includes(docRef.id)
+                      ? f.recibosVinculados
+                      : [...f.recibosVinculados, docRef.id],
+                  }
+                : f
+            )
+          );
+        } catch (sifenErr) {
+          console.error('Recibo guardado pero error al descontar saldo en facturas_sifen:', sifenErr);
+        }
+      }
+
       const creado: ReciboOlga = {
         id: docRef.id,
         ...payloadFirestore,
@@ -3046,7 +3462,9 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
       setModalMembreteToggle(creado.incluirMembrete);
       setFormFeedback({
         tipo: 'ok',
-        texto: `Recibo ${numeroFormateado} emitido y guardado correctamente.`,
+        texto: facturaVinculadaSifen
+          ? `Recibo ${numeroFormateado} emitido y descontado del saldo de la Factura SIFEN ${facturaVinculadaSifen.numeroDocumento || nroFacturaFinal}.`
+          : `Recibo ${numeroFormateado} emitido y guardado correctamente.`,
       });
 
       setPagadorId(null);
@@ -3066,9 +3484,12 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
       setModoFacturaCredito('nueva');
       setFacturaCreditoNro('');
       setFacturaCreditoTotalRaw('');
+      setFacturaSifenSeleccionadaId('');
+      setSoloReembolsoTasas(false);
       setModalidadPago('');
       setVinculoSeleccionado('');
       setRucFeedback(null);
+      setPresupuestoBanner(null);
     } catch (err: any) {
       console.error('Error guardando recibo en recibos_olga:', err);
       setFormFeedback({
@@ -3192,6 +3613,96 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
   };
 
   // ============================================================================
+  // Conciliación: Facturar uno o varios recibos pendientes en SIFEN
+  // ============================================================================
+  const handleFacturarRecibosEnSifen = (recibosList: ReciboOlga[]) => {
+    const elegibles = recibosList.filter(
+      (r) => r.estado === 'emitido' && resolveEstadoFacturacion(r) === 'pendiente_facturar'
+    );
+    if (elegibles.length === 0) return;
+
+    const base = elegibles[0];
+    const prefillItems = elegibles.map((r, idx) => ({
+      codigo: `REC-${String(r.numero || idx + 1).padStart(3, '0')}`,
+      descripcion: r.concepto?.trim()
+        ? `${r.concepto.trim()} (Recibo ${r.numeroFormateado})`
+        : `Cobro según Recibo ${r.numeroFormateado}`,
+      cantidad: 1,
+      precioUnitario: Number(r.monto || 0),
+      iva: 10 as const,
+    }));
+
+    setFacturaPrefill({
+      key: `${Date.now()}-${elegibles.map((r) => r.id).join('_')}`,
+      reciboIds: elegibles.map((r) => r.id),
+      reciboNumeros: elegibles.map((r) => r.numeroFormateado),
+      clienteDocumento: base.pagadorDocumento || '',
+      clienteNombre: base.pagadorNombre || '',
+      clienteDireccion: base.pagadorDireccion || '',
+      clienteTelefono: base.pagadorTelefono || '',
+      clienteEmail: base.pagadorEmail || '',
+      moneda: base.moneda || 'PYG',
+      items: prefillItems,
+    });
+    setSelectionWarning(null);
+    setReciboSeleccionado(null);
+    setActiveSubTab('factura_sifen');
+    window.setTimeout(() => {
+      formTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  const selectedRecibosList = useMemo(() => {
+    if (selectedReciboIds.length === 0) return [];
+    const idSet = new Set(selectedReciboIds);
+    return recibos.filter(
+      (r) =>
+        idSet.has(r.id) &&
+        r.estado === 'emitido' &&
+        resolveEstadoFacturacion(r) === 'pendiente_facturar'
+    );
+  }, [recibos, selectedReciboIds]);
+
+  const selectedClientKey = useMemo(() => {
+    if (selectedRecibosList.length === 0) return '';
+    return normalizeClientIdentityKey(
+      selectedRecibosList[0].pagadorDocumento,
+      selectedRecibosList[0].pagadorNombre
+    );
+  }, [selectedRecibosList]);
+
+  const handleToggleSelectRecibo = (recibo: ReciboOlga) => {
+    if (recibo.estado !== 'emitido' || resolveEstadoFacturacion(recibo) !== 'pendiente_facturar') {
+      return;
+    }
+    if (selectedReciboIds.includes(recibo.id)) {
+      setSelectedReciboIds((prev) => prev.filter((id) => id !== recibo.id));
+      setSelectionWarning(null);
+      return;
+    }
+
+    if (selectedRecibosList.length > 0) {
+      const targetKey = normalizeClientIdentityKey(recibo.pagadorDocumento, recibo.pagadorNombre);
+      if (selectedClientKey && targetKey && targetKey !== selectedClientKey) {
+        setSelectionWarning(
+          `Solo podés agrupar recibos pendientes del mismo cliente (${selectedRecibosList[0].pagadorNombre}) en una misma factura SIFEN.`
+        );
+        return;
+      }
+      const baseMoneda = selectedRecibosList[0].moneda || 'PYG';
+      if ((recibo.moneda || 'PYG') !== baseMoneda) {
+        setSelectionWarning(
+          `Los recibos agrupados deben estar en la misma moneda (${MONEDAS_CONFIG[baseMoneda].nombre}).`
+        );
+        return;
+      }
+    }
+
+    setSelectionWarning(null);
+    setSelectedReciboIds((prev) => [...prev, recibo.id]);
+  };
+
+  // ============================================================================
   // KPIs separados por moneda (sin mezclar Gs. con U$ ni R$)
   // ============================================================================
   const kpis = useMemo(() => {
@@ -3200,11 +3711,16 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     const totalPorMoneda: Record<MonedaRecibo, number> = { PYG: 0, USD: 0, BRL: 0 };
     const saldoPorMoneda: Record<MonedaRecibo, number> = { PYG: 0, USD: 0, BRL: 0 };
     let emitidosCount = 0;
+    let recibosSinFacturaCount = 0;
+    let creditosConSaldoCount = 0;
 
     for (const r of recibos) {
       if (r.estado === 'emitido') {
         const m: MonedaRecibo = r.moneda || 'PYG';
         emitidosCount++;
+        if (resolveEstadoFacturacion(r) === 'pendiente_facturar') {
+          recibosSinFacturaCount++;
+        }
         totalPorMoneda[m] += Number(r.monto || 0);
         if (String(r.fecha || '').startsWith(mesActual)) {
           mesPorMoneda[m] += Number(r.monto || 0);
@@ -3220,14 +3736,39 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
     }
 
     // Para facturas a crédito agrupadas, sumar una sola vez el saldo real vigente de cada factura
+    const sifenByNro = new Map<string, FacturaSifenRecord>();
+    for (const f of facturasSifen) {
+      if (f.saldoPendiente > 0) {
+        creditosConSaldoCount++;
+      }
+      if (f.numeroDocumento) {
+        sifenByNro.set(f.numeroDocumento.trim().toUpperCase(), f);
+      }
+    }
+
     for (const fact of resumenFacturasPorNro.values()) {
+      // Si ya existe en facturasSifen con saldo gestionado allí, evitamos duplicar
+      if (sifenByNro.has(fact.key)) continue;
       if (fact.saldoRestante > 0) {
         saldoPorMoneda[fact.moneda] += fact.saldoRestante;
       }
     }
 
-    return { mesPorMoneda, totalPorMoneda, saldoPorMoneda, emitidosCount };
-  }, [recibos, resumenFacturasPorNro]);
+    for (const f of facturasSifen) {
+      if (f.saldoPendiente > 0) {
+        saldoPorMoneda[f.moneda] += Number(f.saldoPendiente || 0);
+      }
+    }
+
+    return {
+      mesPorMoneda,
+      totalPorMoneda,
+      saldoPorMoneda,
+      emitidosCount,
+      recibosSinFacturaCount,
+      creditosConSaldoCount,
+    };
+  }, [recibos, resumenFacturasPorNro, facturasSifen]);
 
   const formatSubMonedas = (map: Record<MonedaRecibo, number>) => {
     const extras: string[] = [];
@@ -3250,10 +3791,78 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
         r.concepto.toLowerCase().includes(term) ||
         (r.referenciaPago || '').toLowerCase().includes(term) ||
         (r.facturaCreditoNro || '').toLowerCase().includes(term) ||
+        (r.facturaNumero || '').toLowerCase().includes(term) ||
         (r.vinculoLabel || '').toLowerCase().includes(term)
       );
     });
   }, [recibos, busquedaHistorial, filtroEstado, filtroMedio, filtroMoneda]);
+
+  const facturasSifenFiltradas = useMemo(() => {
+    const term = busquedaHistorial.trim().toLowerCase();
+    return facturasSifen.filter((f) => {
+      if (filtroMoneda !== 'todas' && f.moneda !== filtroMoneda) return false;
+      if (filtroEstado === 'anulado') return false;
+      if (!term) return true;
+      const itemsText = f.items.map((it) => it.descripcion || '').join(' ').toLowerCase();
+      return (
+        f.numeroDocumento.toLowerCase().includes(term) ||
+        f.cdc.toLowerCase().includes(term) ||
+        f.cliente.razonSocial.toLowerCase().includes(term) ||
+        (f.cliente.ruc || '').toLowerCase().includes(term) ||
+        f.cliente.documentoNumero.toLowerCase().includes(term) ||
+        f.condicionVenta.toLowerCase().includes(term) ||
+        itemsText.includes(term)
+      );
+    });
+  }, [facturasSifen, busquedaHistorial, filtroMoneda, filtroEstado]);
+
+  const historialUnificado = useMemo(() => {
+    const entries: Array<
+      | { kind: 'factura'; sortKey: string; factura: FacturaSifenRecord }
+      | { kind: 'recibo'; sortKey: string; recibo: ReciboOlga }
+    > = [];
+
+    if (
+      filtroTipoHistorial === 'todos' ||
+      filtroTipoHistorial === 'facturas' ||
+      filtroTipoHistorial === 'creditos_saldo'
+    ) {
+      for (const factura of facturasSifenFiltradas) {
+        if (filtroTipoHistorial === 'creditos_saldo' && Number(factura.saldoPendiente || 0) <= 0) {
+          continue;
+        }
+        entries.push({
+          kind: 'factura',
+          sortKey: factura.fechaEmision || '',
+          factura,
+        });
+      }
+    }
+
+    if (
+      filtroTipoHistorial === 'todos' ||
+      filtroTipoHistorial === 'recibos' ||
+      filtroTipoHistorial === 'pendientes_facturar'
+    ) {
+      for (const recibo of recibosFiltrados) {
+        if (
+          filtroTipoHistorial === 'pendientes_facturar' &&
+          (recibo.estado !== 'emitido' ||
+            resolveEstadoFacturacion(recibo) !== 'pendiente_facturar')
+        ) {
+          continue;
+        }
+        entries.push({
+          kind: 'recibo',
+          sortKey: recibo.fechaCreacion || `${recibo.fecha}T00:00:00.000Z`,
+          recibo,
+        });
+      }
+    }
+
+    entries.sort((a, b) => String(b.sortKey).localeCompare(String(a.sortKey)));
+    return entries;
+  }, [filtroTipoHistorial, facturasSifenFiltradas, recibosFiltrados]);
 
   const monedaMetaActiva = MONEDAS_CONFIG[moneda];
 
@@ -3268,7 +3877,7 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
             </div>
             <div>
               <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                Cobranzas y Recibos
+                Facturación y Cobranzas
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {perfilCopy.subtitulo}
@@ -3299,13 +3908,13 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
             }}
             className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121824] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <span>Historial ({recibos.length})</span>
+            <span>Historial ({recibos.length + facturasSifen.length})</span>
           </button>
         </div>
       </div>
 
       {/* Franja de KPIs limpios */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Cobrado este mes</p>
           <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
@@ -3345,6 +3954,53 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
             </p>
           )}
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            setFiltroTipoHistorial('pendientes_facturar');
+            setFiltroEstado('emitido');
+            historialSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className={`col-span-2 lg:col-span-1 text-left rounded-xl p-4 border transition-colors cursor-pointer ${
+            kpis.recibosSinFacturaCount > 0
+              ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-500/45 hover:bg-amber-100/70 dark:hover:bg-amber-500/20'
+              : 'bg-white dark:bg-[#121824] border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+          }`}
+          title="Ver recibos pendientes de facturar en SIFEN"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p
+              className={`text-xs font-semibold ${
+                kpis.recibosSinFacturaCount > 0
+                  ? 'text-amber-900 dark:text-amber-200'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              Recibos sin factura
+            </p>
+            {kpis.recibosSinFacturaCount > 0 && (
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            )}
+          </div>
+          <p
+            className={`text-xl font-bold font-mono tabular-nums mt-1.5 ${
+              kpis.recibosSinFacturaCount > 0
+                ? 'text-amber-700 dark:text-amber-300'
+                : 'text-slate-900 dark:text-white'
+            }`}
+          >
+            {kpis.recibosSinFacturaCount}
+          </p>
+          <p
+            className={`text-[11px] mt-1 ${
+              kpis.recibosSinFacturaCount > 0
+                ? 'text-amber-800/90 dark:text-amber-300/90 font-medium'
+                : 'text-slate-400 dark:text-slate-500'
+            }`}
+          >
+            {kpis.recibosSinFacturaCount > 0 ? 'Clic para facturar pendientes' : 'Todos conciliados'}
+          </p>
+        </button>
       </div>
 
       {/* Banner de recibo recién emitido */}
@@ -3360,10 +4016,24 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                 {ultimoReciboEmitido.pagadorNombre} ·{' '}
                 {formatMontoConSimbolo(ultimoReciboEmitido.monto, ultimoReciboEmitido.moneda || 'PYG')} ·{' '}
                 {ultimoReciboEmitido.medioPago}
+                {resolveEstadoFacturacion(ultimoReciboEmitido) === 'pendiente_facturar'
+                  ? ' · Pendiente de facturar en SIFEN'
+                  : ''}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {ultimoReciboEmitido.estado === 'emitido' &&
+              resolveEstadoFacturacion(ultimoReciboEmitido) === 'pendiente_facturar' && (
+                <button
+                  type="button"
+                  onClick={() => handleFacturarRecibosEnSifen([ultimoReciboEmitido])}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Emitir Factura SIFEN ahora</span>
+                </button>
+              )}
             <button
               type="button"
               onClick={() => handleImprimir(ultimoReciboEmitido)}
@@ -3402,7 +4072,165 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
         </div>
       )}
 
-      {/* Zona Principal: 2 Columnas (Formulario Ágil + Vista Previa Talonario en Vivo) */}
+      {/* Selector de Pestañas Principal: Factura Electrónica (SIFEN) / Recibo de Dinero */}
+      <div
+        ref={formTopRef}
+        className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-3"
+      >
+        <div
+          role="tablist"
+          aria-label="Tipo de comprobante a emitir"
+          className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 gap-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'factura_sifen'}
+            onClick={() => setActiveSubTab('factura_sifen')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'factura_sifen'
+                ? 'bg-slate-900 text-white dark:bg-emerald-600 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Factura Electrónica (SIFEN)</span>
+            {effectiveSifenEstado === 'no_activado' && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide ${
+                  activeSubTab === 'factura_sifen'
+                    ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/40'
+                    : 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
+                }`}
+              >
+                Activar
+              </span>
+            )}
+            {(effectiveSifenEstado === 'pendiente_config' ||
+              (effectiveSifenEstado === 'test' && !isSuperAdmin)) && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide ${
+                  activeSubTab === 'factura_sifen'
+                    ? 'bg-amber-400/25 text-amber-100 border border-amber-300/40'
+                    : 'bg-amber-100 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30'
+                }`}
+              >
+                En pruebas
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'recibo'}
+            onClick={() => setActiveSubTab('recibo')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'recibo'
+                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            <span>Recibo de Dinero</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Aviso discreto cuando los datos fueron precargados desde Presupuestos */}
+      {presupuestoBanner &&
+        !(
+          activeSubTab === 'factura_sifen' &&
+          effectiveSifenEstado !== 'prod' &&
+          !(isSuperAdmin && effectiveSifenEstado === 'test')
+        ) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-slate-100/90 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileText className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="font-semibold text-slate-900 dark:text-white">
+              Datos precargados desde Presupuesto
+            </span>
+            {presupuestoBanner.referencia && (
+              <span className="text-slate-500 dark:text-slate-400 truncate">
+                · {presupuestoBanner.referencia}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => handleDescartarPresupuestoPrefill()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Descartar</span>
+          </button>
+        </div>
+      )}
+
+      {/* Pestaña 1: Factura Electrónica (SIFEN) */}
+      {activeSubTab === 'factura_sifen' && (
+        <FacturaElectronicaSifenPanel
+          emisorRuc={emisorRucSifen}
+          emisorNombre={membreteWorkspace.nombre}
+          targetWorkspaceId={targetWorkspaceId}
+          creatorId={effectiveUser?.uid || auth?.currentUser?.uid || ''}
+          creatorName={
+            String(
+              effectiveProfile?.nombre ||
+                effectiveUser?.displayName ||
+                effectiveUser?.email ||
+                'Usuario'
+            ).trim()
+          }
+          etiquetaPagador={perfilCopy.etiquetaPagador}
+          placeholderPagador={perfilCopy.placeholderPagador}
+          personasDisponibles={personasDisponibles}
+          prefillFromRecibos={facturaPrefill}
+          resetNonce={sifenResetNonce}
+          sifenEstado={effectiveSifenEstado}
+          isSuperAdmin={isSuperAdmin}
+          onClearPrefill={() => {
+            setFacturaPrefill(null);
+            setPresupuestoBanner(null);
+          }}
+          onFacturaEmitida={(nuevaFactura, linkedIds) => {
+            setFacturasSifen((prev) => [nuevaFactura, ...prev]);
+            if (linkedIds.length > 0) {
+              const linkedSet = new Set(linkedIds);
+              setRecibos((prev) =>
+                prev.map((rec) =>
+                  linkedSet.has(rec.id)
+                    ? {
+                        ...rec,
+                        estadoFacturacion: 'facturado',
+                        facturaId: nuevaFactura.id,
+                        facturaNumero: nuevaFactura.numeroDocumento || '',
+                        facturaCdc: nuevaFactura.cdc || '',
+                      }
+                    : rec
+                )
+              );
+              setSelectedReciboIds((prev) => prev.filter((id) => !linkedSet.has(id)));
+              setUltimoReciboEmitido((prev) =>
+                prev && linkedSet.has(prev.id)
+                  ? {
+                      ...prev,
+                      estadoFacturacion: 'facturado',
+                      facturaId: nuevaFactura.id,
+                      facturaNumero: nuevaFactura.numeroDocumento || '',
+                      facturaCdc: nuevaFactura.cdc || '',
+                    }
+                  : prev
+              );
+            }
+            setFacturaPrefill(null);
+            setPresupuestoBanner(null);
+          }}
+        />
+      )}
+
+      {/* Pestaña 2: Zona Principal de Recibo de Dinero (100% intacta: Formulario Ágil + Vista Previa Talonario en Vivo) */}
+      {activeSubTab === 'recibo' && (
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Columna Izquierda: Formulario */}
         <form
@@ -3652,7 +4480,69 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
 
               {origenDeuda === 'factura_credito' && (
                 <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-slate-800">
-                  {facturasCreditoAbiertas.length > 0 && (
+                  {/* Selector directo de Facturas Electrónicas SIFEN a Crédito con saldo pendiente */}
+                  {facturasSifenConSaldo.length > 0 && (
+                    <div className="rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-500/10 p-3 space-y-2">
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>
+                          Vincular a Factura Electrónica SIFEN a Crédito ({facturasSifenConSaldo.length} con saldo)
+                        </span>
+                      </label>
+                      <select
+                        value={facturaSifenSeleccionadaId}
+                        onChange={(e) => handleSeleccionarFacturaSifenCredito(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-white dark:bg-[#121824] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
+                      >
+                        <option value="">
+                          {clienteActivoKey && facturasSifenClienteConSaldo.length > 0
+                            ? `Elegí una factura SIFEN de ${pagadorNombre || 'este cliente'}...`
+                            : 'Seleccionar Factura SIFEN a crédito (descuenta saldo automáticamente)...'}
+                        </option>
+                        {clienteActivoKey && facturasSifenClienteConSaldo.length > 0 ? (
+                          <>
+                            <optgroup label="Del cliente seleccionado">
+                              {facturasSifenClienteConSaldo.map((f) => (
+                                <option key={f.id} value={f.id}>
+                                  SIFEN Nº {f.numeroDocumento || (f.cdc ? `CDC …${f.cdc.slice(-8)}` : f.id)} ·{' '}
+                                  {f.cliente.razonSocial} · Total: {formatGs(f.totalGeneral, f.moneda)} · Saldo:{' '}
+                                  {formatGs(f.saldoPendiente, f.moneda)}
+                                </option>
+                              ))}
+                            </optgroup>
+                            {facturasSifenOtrasConSaldo.length > 0 && (
+                              <optgroup label="Otras facturas SIFEN con saldo pendiente">
+                                {facturasSifenOtrasConSaldo.map((f) => (
+                                  <option key={f.id} value={f.id}>
+                                    SIFEN Nº {f.numeroDocumento || (f.cdc ? `CDC …${f.cdc.slice(-8)}` : f.id)} ·{' '}
+                                    {f.cliente.razonSocial} · Saldo: {formatGs(f.saldoPendiente, f.moneda)}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </>
+                        ) : (
+                          facturasSifenConSaldo.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              SIFEN Nº {f.numeroDocumento || (f.cdc ? `CDC …${f.cdc.slice(-8)}` : f.id)} ·{' '}
+                              {f.cliente.razonSocial} · Total: {formatGs(f.totalGeneral, f.moneda)} · Saldo:{' '}
+                              {formatGs(f.saldoPendiente, f.moneda)}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      {facturaSifenSeleccionada && (
+                        <p className="text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Al guardar este recibo se descontará automáticamente el monto del saldo pendiente de esta factura SIFEN y quedará marcado como <strong>Abono crédito</strong>.
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {!facturaSifenSeleccionadaId && facturasCreditoAbiertas.length > 0 && (
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -3683,7 +4573,9 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                     </div>
                   )}
 
-                  {modoFacturaCredito === 'existente' && facturasCreditoAbiertas.length > 0 ? (
+                  {!facturaSifenSeleccionadaId &&
+                  modoFacturaCredito === 'existente' &&
+                  facturasCreditoAbiertas.length > 0 ? (
                     <div>
                       <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                         Seleccionar Factura a Crédito con saldo pendiente
@@ -3703,7 +4595,7 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                         ))}
                       </select>
                     </div>
-                  ) : (
+                  ) : !facturaSifenSeleccionadaId ? (
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                       <div className="sm:col-span-6">
                         <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
@@ -3744,7 +4636,7 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                         </div>
                       </div>
                     </div>
-                  )}
+                  ) : null}
 
                   {/* Resumen en vivo del prorrateo y estado de cuenta */}
                   {calculoFacturaCredito && calculoFacturaCredito.totalFactura > 0 && (
@@ -4081,6 +4973,37 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                 </select>
               </div>
             )}
+
+            {/* Casilla de conciliación fiscal: Reembolso de tasas / gastos de terceros */}
+            <label
+              className={`flex items-start gap-2.5 p-3 rounded-lg border text-xs transition-colors ${
+                origenDeuda === 'factura_credito'
+                  ? 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 opacity-60 cursor-not-allowed'
+                  : soloReembolsoTasas
+                    ? 'border-slate-400 dark:border-slate-600 bg-slate-100/80 dark:bg-slate-800/70 cursor-pointer'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#0B0F17]/70 hover:bg-slate-100/60 dark:hover:bg-slate-800/40 cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={soloReembolsoTasas}
+                disabled={origenDeuda === 'factura_credito'}
+                onChange={(e) => setSoloReembolsoTasas(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-slate-900 focus:ring-slate-900/20 cursor-pointer disabled:cursor-not-allowed"
+              />
+              <div className="min-w-0">
+                <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                  Solo reembolso de tasas / gastos de terceros (no requiere factura)
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                  {origenDeuda === 'factura_credito'
+                    ? 'Este cobro está vinculado a una Factura a Crédito (se registrará como Abono crédito).'
+                    : soloReembolsoTasas
+                      ? 'Se registrará como Reembolso de tasas y no sumará a la alerta de recibos sin factura.'
+                      : 'Si lo dejás desmarcado, el recibo quedará marcado como Pendiente de facturar en SIFEN.'}
+                </span>
+              </div>
+            </label>
           </div>
 
           {formFeedback?.tipo === 'error' && (
@@ -4142,8 +5065,9 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
           />
         </div>
       </div>
+      )}
 
-      {/* Historial Filtrable y Buscable de Recibos */}
+      {/* Historial Filtrable y Buscable de Facturas SIFEN y Recibos */}
       <div
         ref={historialSectionRef}
         className="bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
@@ -4151,21 +5075,68 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
         <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-              Historial de cobranzas y recibos
+              Historial de facturación y cobranzas
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Mostrando {recibosFiltrados.length} de {recibos.length} comprobantes registrados en este espacio de trabajo.
+              Mostrando {historialUnificado.length} de {recibos.length + facturasSifen.length} comprobantes ({facturasSifen.length} facturas SIFEN · {recibos.length} recibos).
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Filtro de tipo: Todos | Facturas SIFEN | Recibos | Pendientes de facturar | Créditos con saldo */}
+            <div className="inline-flex flex-wrap items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 gap-0.5">
+              {(
+                [
+                  { id: 'todos', label: 'Todos', badge: 0 },
+                  { id: 'facturas', label: 'Facturas SIFEN', badge: 0 },
+                  { id: 'recibos', label: 'Recibos', badge: 0 },
+                  {
+                    id: 'pendientes_facturar',
+                    label: 'Pendientes de facturar',
+                    badge: kpis.recibosSinFacturaCount,
+                  },
+                  {
+                    id: 'creditos_saldo',
+                    label: 'Créditos con saldo',
+                    badge: kpis.creditosConSaldoCount,
+                  },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFiltroTipoHistorial(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    filtroTipoHistorial === tab.id
+                      ? tab.id === 'pendientes_facturar'
+                        ? 'bg-amber-500 text-slate-950 shadow-xs'
+                        : 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {tab.badge > 0 && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold ${
+                        filtroTipoHistorial === tab.id
+                          ? 'bg-black/15 text-current'
+                          : 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+
             <div className="relative flex-1 sm:flex-initial sm:w-56">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={busquedaHistorial}
                 onChange={(e) => setBusquedaHistorial(e.target.value)}
-                placeholder="Buscar Nº, pagador, RUC o concepto..."
+                placeholder="Buscar Nº, CDC, cliente, RUC..."
                 className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
             </div>
@@ -4216,15 +5187,67 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (targetWorkspaceId) void cargarRecibos(targetWorkspaceId);
+                if (targetWorkspaceId) {
+                  void cargarRecibos(targetWorkspaceId);
+                  void cargarFacturasSifen(targetWorkspaceId);
+                }
               }}
               className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               title="Actualizar listado"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingRecibos ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingRecibos || loadingFacturasSifen ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
+
+        {/* Barra contextual para agrupar y facturar múltiples recibos seleccionados */}
+        {(selectedRecibosList.length > 0 || selectionWarning) && (
+          <div className="px-5 py-3 border-b border-amber-200 dark:border-amber-500/30 bg-amber-50/90 dark:bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+            <div className="min-w-0 space-y-0.5">
+              {selectedRecibosList.length > 0 && (
+                <p className="font-semibold text-amber-950 dark:text-amber-200">
+                  {selectedRecibosList.length}{' '}
+                  {selectedRecibosList.length === 1 ? 'recibo seleccionado' : 'recibos seleccionados'} de{' '}
+                  <strong>{selectedRecibosList[0].pagadorNombre}</strong> · Total:{' '}
+                  <span className="font-mono">
+                    {formatMontoConSimbolo(
+                      selectedRecibosList.reduce((acc, rec) => acc + Number(rec.monto || 0), 0),
+                      selectedRecibosList[0].moneda || 'PYG'
+                    )}
+                  </span>
+                </p>
+              )}
+              {selectionWarning && (
+                <p className="text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{selectionWarning}</span>
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              {selectedRecibosList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleFacturarRecibosEnSifen(selectedRecibosList)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Facturar seleccionados ({selectedRecibosList.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedReciboIds([]);
+                  setSelectionWarning(null);
+                }}
+                className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 text-xs font-semibold cursor-pointer"
+              >
+                Limpiar selección
+              </button>
+            </div>
+          </div>
+        )}
 
         {recibosError ? (
           <div className="p-8 text-center space-y-2">
@@ -4233,30 +5256,33 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (targetWorkspaceId) void cargarRecibos(targetWorkspaceId);
+                if (targetWorkspaceId) {
+                  void cargarRecibos(targetWorkspaceId);
+                  void cargarFacturasSifen(targetWorkspaceId);
+                }
               }}
               className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
             >
               Reintentar
             </button>
           </div>
-        ) : loadingRecibos ? (
+        ) : loadingRecibos && loadingFacturasSifen ? (
           <div className="p-8 flex items-center justify-center gap-2 text-xs text-slate-500">
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>Cargando comprobantes...</span>
           </div>
-        ) : recibosFiltrados.length === 0 ? (
+        ) : historialUnificado.length === 0 ? (
           <div className="p-10 text-center space-y-1.5">
             <Receipt className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-              {recibos.length === 0
-                ? 'Todavía no emitiste ningún recibo en este espacio de trabajo.'
-                : 'No hay recibos que coincidan con el filtro actual.'}
+              {recibos.length + facturasSifen.length === 0
+                ? 'Todavía no emitiste ningún comprobante en este espacio de trabajo.'
+                : 'No hay comprobantes que coincidan con el filtro actual.'}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {recibos.length === 0
-                ? 'Completá el formulario superior para registrar tu primera cobranza.'
-                : 'Probá limpiar la búsqueda o cambiar el estado seleccionado.'}
+              {recibos.length + facturasSifen.length === 0
+                ? 'Completá el formulario superior para emitir tu primera Factura Electrónica o Recibo.'
+                : 'Probá limpiar la búsqueda o cambiar el tipo de comprobante seleccionado.'}
             </p>
           </div>
         ) : (
@@ -4265,31 +5291,194 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                   <th className="py-3 px-4">Comprobante</th>
-                  <th className="py-3 px-4">Pagador</th>
-                  <th className="py-3 px-4">Concepto y Medio</th>
+                  <th className="py-3 px-4">Cliente / Pagador</th>
+                  <th className="py-3 px-4">Detalle y Condición</th>
                   <th className="py-3 px-4 text-right">Importe</th>
                   <th className="py-3 px-4">Estado</th>
                   <th className="py-3 px-4 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-                {recibosFiltrados.map((r) => {
+                {historialUnificado.map((entry) => {
+                  if (entry.kind === 'factura') {
+                    const f = entry.factura;
+                    const fechaCorta = f.fechaEmision ? f.fechaEmision.slice(0, 10) : '—';
+                    const primerItem = f.items[0]?.descripcion || 'Factura Electrónica SIFEN';
+                    const cantExtra = f.items.length > 1 ? ` (+${f.items.length - 1} más)` : '';
+                    const pdfLink = f.enlaceDescargaPdf ? buildFullSifenPdfUrl(f.enlaceDescargaPdf) : '';
+                    const dnitLink = f.cdc
+                      ? `${DNIT_CONSULTA_BASE}?cdc=${encodeURIComponent(f.cdc)}`
+                      : DNIT_CONSULTA_BASE;
+                    const waHref = buildWhatsappFacturaHref({
+                      emisorNombre: membreteWorkspace.nombre,
+                      clienteNombre: f.cliente.razonSocial,
+                      clienteTelefono: f.cliente.telefono,
+                      numeroDocumento: f.numeroDocumento,
+                      cdc: f.cdc,
+                      totalGeneral: f.totalGeneral,
+                      moneda: f.moneda,
+                      condicionVenta: f.condicionVenta,
+                    });
+
+                    return (
+                      <tr
+                        key={`fac-${f.id}`}
+                        className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors"
+                      >
+                        <td className="py-3 px-4 whitespace-nowrap align-top">
+                          <div className="flex items-center gap-1.5">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                              SIFEN
+                            </span>
+                            <p className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                              {f.numeroDocumento || (f.cdc ? `CDC …${f.cdc.slice(-8)}` : 'Factura')}
+                            </p>
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                            {fechaCorta}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 align-top max-w-[230px]">
+                          <p className="font-semibold text-slate-900 dark:text-white truncate">
+                            {f.cliente.razonSocial}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">
+                            {[f.cliente.ruc || f.cliente.documentoNumero || 'Sin RUC/CI', f.cliente.telefono]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 align-top max-w-[280px]">
+                          <p className="text-slate-800 dark:text-slate-200 line-clamp-1">
+                            {primerItem}
+                            {cantExtra}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            {f.condicionVenta}
+                            {f.medioPago && f.condicionVenta === 'Contado' ? ` · ${f.medioPago}` : ''}
+                            {f.protocolo ? ` · Prot. ${f.protocolo}` : ''}
+                          </p>
+                          {f.cdc && (
+                            <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate mt-0.5">
+                              CDC: {f.cdc}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap align-top">
+                          <p className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                            {formatGs(f.totalGeneral, f.moneda)}
+                          </p>
+                          {f.saldoPendiente > 0 ? (
+                            <p className="text-[11px] font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-0.5">
+                              Saldo: {formatGs(f.saldoPendiente, f.moneda)}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                              {f.condicionVenta === 'Crédito' ? 'Cancelada' : 'Contado'}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap align-top">
+                          <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                            {f.estadoSifen || 'Aprobado · 0260'}
+                          </span>
+                          <p className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[130px]">
+                            {f.creator_name || 'Workspace'}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap text-right align-top">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {pdfLink && (
+                              <a
+                                href={pdfLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                title="Ver / Descargar KuDE PDF"
+                              >
+                                <FileText className="w-4 h-4" />
+                              </a>
+                            )}
+                            <a
+                              href={dnitLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Consultar comprobante en DNIT"
+                            >
+                              <ExternalLink className="w-4 h-4" />
+                            </a>
+                            <a
+                              href={waHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10"
+                              title="Enviar factura por WhatsApp"
+                            >
+                              <MessageCircle className="w-4 h-4" />
+                            </a>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  const r = entry.recibo;
                   const isAnulado = r.estado === 'anulado';
                   const mon: MonedaRecibo = r.moneda || 'PYG';
+                  const estadoFact = resolveEstadoFacturacion(r);
+                  const canSelectForInvoice = !isAnulado && estadoFact === 'pendiente_facturar';
+                  const isSelected = selectedReciboIds.includes(r.id);
+                  const rowClientKey = normalizeClientIdentityKey(r.pagadorDocumento, r.pagadorNombre);
+                  const blockedByOtherClient =
+                    canSelectForInvoice &&
+                    !isSelected &&
+                    selectedRecibosList.length > 0 &&
+                    ((Boolean(selectedClientKey) &&
+                      Boolean(rowClientKey) &&
+                      rowClientKey !== selectedClientKey) ||
+                      (selectedRecibosList[0].moneda || 'PYG') !== mon);
+                  const facturaRefBadge =
+                    r.facturaNumero?.trim() ||
+                    (r.facturaCdc ? `CDC …${r.facturaCdc.slice(-6)}` : 'SIFEN');
+
                   return (
                     <tr
-                      key={r.id}
+                      key={`rec-${r.id}`}
                       className={`hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors ${
-                        isAnulado ? 'opacity-65' : ''
+                        isAnulado
+                          ? 'opacity-65'
+                          : isSelected
+                            ? 'bg-amber-50/60 dark:bg-amber-500/10'
+                            : ''
                       }`}
                     >
                       <td className="py-3 px-4 whitespace-nowrap align-top">
-                        <p className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                          {r.numeroFormateado}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                          {r.fecha}
-                        </p>
+                        <div className="flex items-start gap-2">
+                          {canSelectForInvoice && (
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              disabled={blockedByOtherClient}
+                              onChange={() => handleToggleSelectRecibo(r)}
+                              title={
+                                blockedByOtherClient
+                                  ? `Solo podés agrupar recibos del mismo cliente y moneda (${selectedRecibosList[0]?.pagadorNombre})`
+                                  : 'Seleccionar para agrupar en una Factura SIFEN'
+                              }
+                              aria-label={`Seleccionar recibo ${r.numeroFormateado} para facturar`}
+                              className="mt-0.5 h-3.5 w-3.5 rounded border-amber-400 dark:border-amber-500/60 text-amber-600 focus:ring-amber-500/30 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
+                            />
+                          )}
+                          <div>
+                            <p className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                              {r.numeroFormateado}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                              {r.fecha}
+                            </p>
+                          </div>
+                        </div>
                       </td>
                       <td className="py-3 px-4 align-top max-w-[230px]">
                         <p className="font-semibold text-slate-900 dark:text-white truncate">
@@ -4340,21 +5529,48 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
                         )}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap align-top">
-                        <span
-                          className={`text-xs font-semibold ${
-                            isAnulado
-                              ? 'text-red-600 dark:text-red-400'
-                              : 'text-emerald-700 dark:text-emerald-400'
-                          }`}
-                        >
-                          {isAnulado ? 'Anulado' : 'Emitido'}
-                        </span>
-                        <p className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[130px]">
+                        {isAnulado ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-red-500/15 border border-red-500/30 text-[11px] font-semibold text-red-600 dark:text-red-400">
+                            Anulado
+                          </span>
+                        ) : estadoFact === 'facturado' ? (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+                            title={r.facturaCdc ? `CDC: ${r.facturaCdc}` : undefined}
+                          >
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Facturado · {facturaRefBadge}</span>
+                          </span>
+                        ) : estadoFact === 'abono_credito' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/30 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                            Abono crédito
+                          </span>
+                        ) : estadoFact === 'reembolso_tasas' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-500/15 border border-slate-400/30 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            Reembolso tasas
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                            Pendiente facturar
+                          </span>
+                        )}
+                        <p className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[150px]">
                           {r.creator_name || 'Workspace'}
                         </p>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap text-right align-top">
                         <div className="inline-flex items-center justify-end gap-1">
+                          {!isAnulado && estadoFact === 'pendiente_facturar' && (
+                            <button
+                              type="button"
+                              onClick={() => handleFacturarRecibosEnSifen([r])}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-900 dark:text-amber-200 text-[11px] font-bold transition-colors cursor-pointer mr-1"
+                              title="Emitir Factura Electrónica SIFEN desde este recibo"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                              <span>Facturar en SIFEN</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -4466,6 +5682,17 @@ export const CobranzasRecibosTab: React.FC<CobranzasRecibosTabProps> = ({
             </div>
 
             <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2 flex-wrap">
+              {reciboSeleccionado.estado === 'emitido' &&
+                resolveEstadoFacturacion(reciboSeleccionado) === 'pendiente_facturar' && (
+                  <button
+                    type="button"
+                    onClick={() => handleFacturarRecibosEnSifen([reciboSeleccionado])}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer mr-auto"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Emitir Factura SIFEN ahora</span>
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={() =>

@@ -809,3 +809,50 @@ export interface PlantillaPresupuesto {
   montoEstimadoTotal?: number;
   creadoEn?: string;
 }
+
+/**
+ * Payload de precarga desde Presupuestos hacia Facturación y Cobranzas
+ * (sin llamadas a SIFEN desde Presupuestos)
+ */
+export interface PresupuestoToFacturaSifenPayload {
+  modo: 'factura_sifen';
+  key: string;
+  presupuestoNumero?: string;
+  presupuestoConcepto?: string;
+  cliente: {
+    rucCi: string;
+    razonSocial: string;
+    direccion: string;
+    telefono: string;
+    email: string;
+  };
+  condicionVenta?: CondicionVenta;
+  items: {
+    codigo: string;
+    descripcion: string;
+    cantidad: number;
+    precioUnitario: number;
+    iva: 10 | 5 | 0;
+  }[];
+}
+
+export interface PresupuestoToReciboTasasPayload {
+  modo: 'recibo_tasas';
+  key: string;
+  presupuestoNumero?: string;
+  presupuestoConcepto?: string;
+  cliente: {
+    rucCi: string;
+    razonSocial: string;
+    direccion: string;
+    telefono: string;
+    email: string;
+  };
+  montoTotalTasas: number;
+  detalleTasas: string;
+}
+
+export type PresupuestoToCobranzasPayload =
+  | PresupuestoToFacturaSifenPayload
+  | PresupuestoToReciboTasasPayload;
+

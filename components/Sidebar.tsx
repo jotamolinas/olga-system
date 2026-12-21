@@ -346,7 +346,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navItems: NavItem[] = esSectorPublicoBeta
     ? [
         { id: 'contratos_uoc', label: 'Mis Contratos (UOC)', icon: ClipboardList },
-        { id: 'cobranzas', label: 'Cobranzas y Recibos', icon: Receipt },
+        { id: 'cobranzas', label: 'Facturación y Cobranzas', icon: Receipt },
         { id: 'escritos', label: 'Gestión de Escritos y Legajos', icon: FileText },
         { id: 'personas', label: 'Proveedores', icon: Users },
         ...(canUseWhatsApp ? [{ id: 'whatsapp', label: 'WhatsApp', icon: MessageCircle }] : []),
@@ -361,7 +361,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ...(esAbogado ? [{ id: 'expedientes', label: 'Expedientes', icon: Briefcase }] : []),
         ...(esPlayero ? [{ id: 'cotizador', label: 'Cotizador / Financiación', icon: Calculator }] : []),
         ...(!esMinisterioPublico ? [{ id: 'pagares', label: 'Gestión de Pagarés', icon: Banknote }] : []),
-        { id: 'cobranzas', label: 'Cobranzas y Recibos', icon: Receipt },
+        { id: 'cobranzas', label: 'Facturación y Cobranzas', icon: Receipt },
         {
           id: 'personas',
           label: esAbogado
