@@ -2462,7 +2462,7 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                 {isOperador 
                   ? (esMinisterioPublico
                       ? `Operador Fiscal • ${workspaceName && workspaceName !== 'Mi Escribanía' ? workspaceName : 'Ministerio Público'}`
-                      : `Operador Notarial • ${workspaceName || 'Escribanía Titular'}`)
+                      : `Operador • ${workspaceName || 'Cuenta Titular'}`)
                   : esAbogado
                     ? 'Estudio Jurídico • Panel Legal'
                     : esMinisterioPublico
@@ -2476,10 +2476,15 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                         if (tipoNorm === 'playero') return 'Playa de Vehículos • Panel Comercial';
                         if (tipoNorm === 'inmobiliario') return 'Inmobiliaria / Broker • Panel Comercial';
                         if (tipoNorm === 'contador') return 'Estudio Contable • Panel de Gestión';
-                        const tipoLabel = !rawTipo || tipoNorm === 'escribania' ? 'Escribanía' : rawTipo;
+                        if (tipoNorm === 'empresa' || tipoNorm === 'pyme' || tipoNorm === 'comercio') return 'Empresa • Panel de Gestión';
+                        if (tipoNorm === 'escribania' || tipoNorm === 'escribanía') {
+                          if (regText) return `${regText}${matText ? ` • ${matText}` : ''}`;
+                          if (matText) return `Escribanía • Reg. ${matText}`;
+                          return 'Escribanía • Panel de Gestión';
+                        }
                         if (regText) return `${regText}${matText ? ` • ${matText}` : ''}`;
-                        if (matText) return `${tipoLabel} Titular • Reg. ${matText}`;
-                        return `${tipoLabel} • Panel Notarial`;
+                        if (rawTipo) return `${rawTipo} • Panel de Gestión`;
+                        return 'Panel de Gestión';
                       })()
                 }
               </p>
@@ -3496,7 +3501,7 @@ Responde a las consultas del usuario justificando legalmente o redactando las cl
                         ? 'GESTIÓN INMOBILIARIA'
                         : tipoPerfilNorm === 'contador'
                           ? 'PANEL TRIBUTARIO'
-                          : 'PROTOCOLO NOTARIAL'}
+                          : 'PLATAFORMA INTEGRAL DE GESTIÓN'}
               </>
             )}
         </footer>

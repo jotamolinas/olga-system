@@ -198,7 +198,7 @@ export const BuzonAdminTab: React.FC<BuzonAdminTabProps> = ({ esPlanFull = false
                     <td className="p-4 align-top text-right flex flex-col items-end gap-2">
                       {ticket.telefono && (
                         <button
-                          onClick={() => window.open(`https://wa.me/${ticket.telefono.replace(/[^0-9]/g, '')}?text=${encodeURIComponent('Hola ' + (ticket.nombre_usuario || 'Escribano') + '! Te contactamos desde Soporte Oficial O.L.G.A. (soporte@olgatech.com.py / WhatsApp +595 983 440021) respecto a tu consulta: *' + ticket.asunto + '*.\n\nEstamos a tu disposición para ayudarte.')}`, '_blank')}
+                          onClick={() => window.open(`https://wa.me/${ticket.telefono.replace(/[^0-9]/g, '')}?text=${encodeURIComponent('Hola ' + (ticket.nombre_usuario || 'Cliente') + '! Te contactamos desde Soporte Oficial O.L.G.A. (soporte@olgatech.com.py / WhatsApp +595 983 440021) respecto a tu consulta: *' + ticket.asunto + '*.\n\nEstamos a tu disposición para ayudarte.')}`, '_blank')}
                           className="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
                           title="Responder por WhatsApp"
                         >
@@ -207,7 +207,7 @@ export const BuzonAdminTab: React.FC<BuzonAdminTabProps> = ({ esPlanFull = false
                       )}
                       {ticket.email && (
                         <button
-                          onClick={() => { window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${ticket.email}&su=${encodeURIComponent('Respuesta de Soporte O.L.G.A. a tu consulta: ' + ticket.asunto)}&body=${encodeURIComponent('Estimado/a ' + (ticket.nombre_usuario || 'Escribano/a') + ',\n\nHemos revisado su consulta en el buzón de O.L.G.A. Notarial.\n\nRespuesta de Soporte:\n' + (ticket.respuestaAdmin || 'Estamos analizando su inquietud y nos pondremos en contacto.') + '\n\nContáctenos directamente en:\n• Correo: soporte@olgatech.com.py\n• WhatsApp: +595 983 440021\n\nAtentamente,\nEquipo de Soporte O.L.G.A.')}`, '_blank'); }}
+                          onClick={() => { window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${ticket.email}&su=${encodeURIComponent('Respuesta de Soporte O.L.G.A. a tu consulta: ' + ticket.asunto)}&body=${encodeURIComponent('Estimado/a ' + (ticket.nombre_usuario || 'Cliente') + ',\n\nHemos revisado su consulta en el buzón de O.L.G.A.\n\nRespuesta de Soporte:\n' + (ticket.respuestaAdmin || 'Estamos analizando su inquietud y nos pondremos en contacto.') + '\n\nContáctenos directamente en:\n• Correo: soporte@olgatech.com.py\n• WhatsApp: +595 983 440021\n\nAtentamente,\nEquipo de Soporte O.L.G.A.')}`, '_blank'); }}
                           className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
                           title="Enviar Correo Corporativo"
                         >

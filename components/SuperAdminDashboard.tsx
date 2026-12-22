@@ -265,7 +265,7 @@ const buildOfertaTemplateContent = (
   templateId: OfertaTemplateId,
   user: RegisteredUser
 ): { asunto: string; mensaje: string } => {
-  const displayName = user.razonSocial || user.nombre || 'Escribano/a';
+  const displayName = user.razonSocial || user.nombre || 'Cliente';
   const planActual = user.plan || 'Prueba Gratuita';
   const diasTxt =
     typeof user.diasRestantes === 'number'
@@ -277,23 +277,23 @@ const buildOfertaTemplateContent = (
   switch (templateId) {
     case 'cierre_prueba':
       return {
-        asunto: `Activa hoy tu Plan O.L.G.A. con beneficio de bienvenida — ${displayName}`,
-        mensaje: `¡Hola ${displayName}! Te saluda el equipo de O.L.G.A. Notarial.\n\nVemos que actualmente estás en ${planActual} (${diasTxt} restantes de prueba). Antes de que expire tu período de evaluación, queremos ofrecerte un beneficio exclusivo de bienvenida para activar tu Plan Básico o Plan Pro hoy mismo y continuar sin interrupciones.\n\n¿Te enviamos los datos para activar tu cuenta hoy?\n\nContacto directo:\n• WhatsApp: +595 983 440021\n• Correo: soporte@olgatech.com.py`,
+        asunto: `Activá hoy tu Plan O.L.G.A. con beneficio de bienvenida — ${displayName}`,
+        mensaje: `¡Hola ${displayName}! Te saluda el equipo de O.L.G.A.\n\nVemos que actualmente estás en ${planActual} (${diasTxt} restantes de prueba). Antes de que expire tu período de evaluación, queremos ofrecerte un beneficio exclusivo de bienvenida para activar tu Plan Básico o Plan Pro hoy mismo y continuar usando Cobranzas y Recibos, Pagaré Fácil, documentos, Facturación Electrónica SIFEN y asistencia con IA sin interrupciones.\n\n¿Te enviamos los datos para activar tu cuenta hoy?\n\nContacto directo:\n• WhatsApp: +595 983 440021\n• Correo: soporte@olgatech.com.py`,
       };
     case 'rescate_vencida':
       return {
-        asunto: `Reactiva tu cuenta en O.L.G.A. con beneficio especial — ${displayName}`,
-        mensaje: `¡Hola ${displayName}! Te escribimos desde el equipo de O.L.G.A. Notarial.\n\nNotamos que tu cuenta (${planActual}) figura actualmente como vencida. Queremos ayudarte a retomar el trabajo en tu escribanía ofreciéndote una extensión corta de cortesía o un descuento especial en tu primer mes de reactivación.\n\nRespondenos por este medio y reactivamos tu acceso de inmediato.\n\nContacto directo:\n• WhatsApp: +595 983 440021\n• Correo: soporte@olgatech.com.py`,
+        asunto: `Reactivá tu cuenta en O.L.G.A. con beneficio especial — ${displayName}`,
+        mensaje: `¡Hola ${displayName}! Te escribimos desde el equipo de O.L.G.A.\n\nNotamos que tu cuenta (${planActual}) figura actualmente como vencida. Queremos ayudarte a retomar el trabajo en tu negocio o estudio ofreciéndote una extensión corta de cortesía o un descuento especial en tu primer mes de reactivación.\n\nRespondenos por este medio y reactivamos tu acceso de inmediato.\n\nContacto directo:\n• WhatsApp: +595 983 440021\n• Correo: soporte@olgatech.com.py`,
       };
     case 'upgrade_full':
       return {
-        asunto: `Desbloquea El Oráculo IA, Lienzo y Presupuestos en O.L.G.A. — ${displayName}`,
-        mensaje: `¡Hola ${displayName}! Gracias por trabajar con nosotros en tu ${planActual}.\n\nQueremos invitarte a subir al Plan Empresa o Plan Full con una condición preferencial para clientes activos, desbloqueando de inmediato El Oráculo Legal IA, el Lienzo Notarial Oficial y el módulo completo de Presupuestos.\n\nEscribinos si querés que apliquemos el upgrade a tu escribanía hoy mismo.\n\nContacto directo:\n• WhatsApp: +595 983 440021\n• Correo: soporte@olgatech.com.py`,
+        asunto: `Potenciá tu negocio o estudio con Facturación SIFEN, Pagaré Fácil e IA en O.L.G.A. — ${displayName}`,
+        mensaje: `¡Hola ${displayName}! Gracias por trabajar con nosotros en tu ${planActual}.\n\nQueremos invitarte a subir al Plan Empresa o Plan Full con una condición preferencial para clientes activos, desbloqueando más capacidad en Facturación Electrónica SIFEN, Cobranzas y Recibos, Pagaré Fácil, documentos y asistencia con IA.\n\nEscribinos si querés que apliquemos el upgrade a tu negocio o estudio hoy mismo.\n\nContacto directo:\n• WhatsApp: +595 983 440021\n• Correo: soporte@olgatech.com.py`,
       };
     case 'promo_anual':
       return {
         asunto: `Promo Anual / Semestral O.L.G.A. con ahorro exclusivo — ${displayName}`,
-        mensaje: `¡Hola ${displayName}! Te saluda el equipo comercial de O.L.G.A. Notarial.\n\nPara tu cuenta (${planActual}), tenemos habilitada una promoción especial por pago semestral o anual con ahorro preferencial sobre la tarifa regular, congelando tu abono y sumando soporte prioritario para tu estudio.\n\nAvísanos si deseás recibir el detalle con el monto bonificado.\n\nContacto directo:\n• WhatsApp: +595 983 440021\n• Correo: soporte@olgatech.com.py`,
+        mensaje: `¡Hola ${displayName}! Te saluda el equipo comercial de O.L.G.A.\n\nPara tu cuenta (${planActual}), tenemos habilitada una promoción especial por pago semestral o anual con ahorro preferencial sobre la tarifa regular, congelando tu abono y sumando soporte prioritario para tu negocio o estudio.\n\nAvísanos si deseás recibir el detalle con el monto bonificado.\n\nContacto directo:\n• WhatsApp: +595 983 440021\n• Correo: soporte@olgatech.com.py`,
       };
     case 'personalizado':
     default:
@@ -1568,7 +1568,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
             {/* Acciones rápidas: WhatsApp, Gmail y Oferta */}
             <div className="grid grid-cols-3 gap-2 pt-1">
               <a
-                href={`https://wa.me/${formatWhatsAppNumber(user.telefono || '')}?text=${encodeURIComponent('¡Hola ' + (user.nombre || 'Escribano') + '! Te saluda el equipo de O.L.G.A. Notarial (soporte@olgatech.com.py / WhatsApp +595 983 440021). Vimos que tu cuenta está en estado ' + user.estadoSuscripcion + '. Queremos ofrecerte un descuento especial en tu primer mes para impulsar tu escribanía con automatización notarial total.')}`}
+                href={`https://wa.me/${formatWhatsAppNumber(user.telefono || '')}?text=${encodeURIComponent('¡Hola ' + (user.nombre || 'Cliente') + '! Te saluda el equipo de O.L.G.A. (soporte@olgatech.com.py / WhatsApp +595 983 440021). Vimos que tu cuenta está en estado ' + user.estadoSuscripcion + '. Queremos ofrecerte un descuento especial en tu primer mes para impulsar tu negocio o estudio con Facturación Electrónica SIFEN, Cobranzas, Pagaré Fácil y gestión con IA.')}`}
                 target="_blank"
                 rel="noreferrer"
                 onClick={(e) => { if (!user.telefono) e.preventDefault(); }}
@@ -1583,7 +1583,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
               </a>
 
               <a
-                href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(user.email || '')}&su=${encodeURIComponent('Promoción Exclusiva O.L.G.A. Notarial - Primer Mes con Descuento Especial')}&body=${encodeURIComponent('Estimado/a ' + (user.nombre || 'Escribano/a') + ',\n\nLe escribimos desde el equipo de Soporte y Ventas de O.L.G.A. Notarial (soporte@olgatech.com.py).\n\nHemos notado que su cuenta se encuentra en estado ' + user.estadoSuscripcion + '. Queremos facilitarle el acceso al sistema completo con una tarifa preferencial y soporte personalizado.\n\nContáctenos directamente a:\n• Correo: soporte@olgatech.com.py\n• WhatsApp: +595 983 440021\n\nAtentamente,\nEquipo de Soporte y Ventas O.L.G.A.')}`}
+                href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(user.email || '')}&su=${encodeURIComponent('Promoción Exclusiva O.L.G.A. - Primer Mes con Descuento Especial')}&body=${encodeURIComponent('Estimado/a ' + (user.nombre || 'Cliente') + ',\n\nLe escribimos desde el equipo de Soporte y Ventas de O.L.G.A. (soporte@olgatech.com.py).\n\nHemos notado que su cuenta se encuentra en estado ' + user.estadoSuscripcion + '. Queremos facilitarle el acceso al sistema completo con una tarifa preferencial y soporte personalizado.\n\nContáctenos directamente a:\n• Correo: soporte@olgatech.com.py\n• WhatsApp: +595 983 440021\n\nAtentamente,\nEquipo de Soporte y Ventas O.L.G.A.')}`}
                 target="_blank"
                 rel="noreferrer"
                 className="min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-blue-600/20 hover:bg-blue-600/35 text-blue-300 border border-blue-500/30 transition-colors"
@@ -2844,7 +2844,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-1.5">
                                   <a
-                                    href={`https://wa.me/${formatWhatsAppNumber(user.telefono || '')}?text=${encodeURIComponent('¡Hola ' + (user.nombre || 'Escribano') + '! Te saluda el equipo de O.L.G.A. Notarial (soporte@olgatech.com.py / WhatsApp +595 983 440021). Vimos que tu cuenta está en estado ' + user.estadoSuscripcion + '. Queremos ofrecerte un descuento especial en tu primer mes para impulsar tu escribanía con automatización notarial total.')}`}
+                                    href={`https://wa.me/${formatWhatsAppNumber(user.telefono || '')}?text=${encodeURIComponent('¡Hola ' + (user.nombre || 'Cliente') + '! Te saluda el equipo de O.L.G.A. (soporte@olgatech.com.py / WhatsApp +595 983 440021). Vimos que tu cuenta está en estado ' + user.estadoSuscripcion + '. Queremos ofrecerte un descuento especial en tu primer mes para impulsar tu negocio o estudio con Facturación Electrónica SIFEN, Cobranzas, Pagaré Fácil y gestión con IA.')}`}
                                     target="_blank"
                                     rel="noreferrer"
                                     className={`p-1.5 rounded-lg transition-colors flex items-center justify-center ${user.telefono ? 'bg-green-600/20 hover:bg-green-600/35 text-green-400' : 'bg-white/5 text-gray-600 cursor-not-allowed'}`}
@@ -2855,7 +2855,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
                                   </a>
 
                                   <a
-                                    href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(user.email || '')}&su=${encodeURIComponent('Promoción Exclusiva O.L.G.A. Notarial - Primer Mes con Descuento Especial')}&body=${encodeURIComponent('Estimado/a ' + (user.nombre || 'Escribano/a') + ',\n\nLe escribimos desde el equipo de Soporte y Ventas de O.L.G.A. Notarial (soporte@olgatech.com.py).\n\nHemos notado que su cuenta se encuentra en estado ' + user.estadoSuscripcion + '. Queremos facilitarle el acceso al sistema completo con una tarifa preferencial y soporte personalizado.\n\nContáctenos directamente a:\n• Correo: soporte@olgatech.com.py\n• WhatsApp: +595 983 440021\n\nAtentamente,\nEquipo de Soporte y Ventas O.L.G.A.')}`}
+                                    href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(user.email || '')}&su=${encodeURIComponent('Promoción Exclusiva O.L.G.A. - Primer Mes con Descuento Especial')}&body=${encodeURIComponent('Estimado/a ' + (user.nombre || 'Cliente') + ',\n\nLe escribimos desde el equipo de Soporte y Ventas de O.L.G.A. (soporte@olgatech.com.py).\n\nHemos notado que su cuenta se encuentra en estado ' + user.estadoSuscripcion + '. Queremos facilitarle el acceso al sistema completo con una tarifa preferencial y soporte personalizado.\n\nContáctenos directamente a:\n• Correo: soporte@olgatech.com.py\n• WhatsApp: +595 983 440021\n\nAtentamente,\nEquipo de Soporte y Ventas O.L.G.A.')}`}
                                     target="_blank"
                                     rel="noreferrer"
                                     className="p-1.5 bg-blue-600/20 hover:bg-blue-600/35 text-blue-400 rounded-lg transition-colors flex items-center justify-center"
@@ -3192,7 +3192,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
                           <td className="p-3.5 text-right">
                             <div className="flex items-center justify-end gap-2">
                               <a
-                                href={`https://wa.me/${formatWhatsAppNumber(user.telefono || '')}?text=${encodeURIComponent('¡Hola ' + (user.nombre || 'Escribano') + '! Te saluda el equipo de O.L.G.A. Notarial (soporte@olgatech.com.py / WhatsApp +595 983 440021). Vimos que tu cuenta está en estado ' + user.estadoSuscripcion + '. Queremos ofrecerte un descuento especial en tu primer mes para impulsar tu escribanía con automatización notarial total.')}`}
+                                href={`https://wa.me/${formatWhatsAppNumber(user.telefono || '')}?text=${encodeURIComponent('¡Hola ' + (user.nombre || 'Cliente') + '! Te saluda el equipo de O.L.G.A. (soporte@olgatech.com.py / WhatsApp +595 983 440021). Vimos que tu cuenta está en estado ' + user.estadoSuscripcion + '. Queremos ofrecerte un descuento especial en tu primer mes para impulsar tu negocio o estudio con Facturación Electrónica SIFEN, Cobranzas, Pagaré Fácil y gestión con IA.')}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 className={`px-2.5 py-1.5 rounded-xl transition-colors flex items-center gap-1 text-xs font-semibold ${user.telefono ? 'bg-green-600/20 hover:bg-green-600/35 text-green-400' : 'bg-white/5 text-gray-600 cursor-not-allowed'}`}
@@ -3201,7 +3201,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ mode =
                                 <Phone className="w-3.5 h-3.5" /> WhatsApp
                               </a>
                               <a
-                                href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(user.email || '')}&su=${encodeURIComponent('Promoción Exclusiva O.L.G.A. Notarial - Primer Mes con Descuento Especial')}&body=${encodeURIComponent('Estimado/a ' + (user.nombre || 'Escribano/a') + ',\n\nLe escribimos desde el equipo de Soporte y Ventas de O.L.G.A. Notarial (soporte@olgatech.com.py).\n\nHemos notado que su cuenta se encuentra en estado ' + user.estadoSuscripcion + '. Queremos facilitarle el acceso al sistema completo con una tarifa preferencial y soporte personalizado.\n\nContáctenos directamente a:\n• Correo: soporte@olgatech.com.py\n• WhatsApp: +595 983 440021\n\nAtentamente,\nEquipo de Soporte y Ventas O.L.G.A.')}`}
+                                href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(user.email || '')}&su=${encodeURIComponent('Promoción Exclusiva O.L.G.A. - Primer Mes con Descuento Especial')}&body=${encodeURIComponent('Estimado/a ' + (user.nombre || 'Cliente') + ',\n\nLe escribimos desde el equipo de Soporte y Ventas de O.L.G.A. (soporte@olgatech.com.py).\n\nHemos notado que su cuenta se encuentra en estado ' + user.estadoSuscripcion + '. Queremos facilitarle el acceso al sistema completo con una tarifa preferencial y soporte personalizado.\n\nContáctenos directamente a:\n• Correo: soporte@olgatech.com.py\n• WhatsApp: +595 983 440021\n\nAtentamente,\nEquipo de Soporte y Ventas O.L.G.A.')}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="px-2.5 py-1.5 bg-blue-600/20 hover:bg-blue-600/35 text-blue-400 rounded-xl transition-colors flex items-center gap-1 text-xs font-semibold"

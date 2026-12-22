@@ -1875,7 +1875,7 @@ TAREA ESPECÍFICA:
     };
     const audienceLabel = segmentHintMap[targetSegment] || 'Usuarios de O.L.G.A.';
 
-    const promptText = `Convierte la siguiente idea o borrador en un aviso institucional formal, claro y profesional para la plataforma O.L.G.A. Notarial (software notarial para escribanías y estudios jurídicos en Paraguay).
+    const promptText = `Convierte la siguiente idea o borrador en un aviso institucional formal, claro y profesional para la plataforma O.L.G.A. (plataforma integral de gestión, facturación electrónica SIFEN, cobranzas, pagarés y documentos con IA para empresas, profesionales y estudios en Paraguay).
 
 Categoría del aviso: ${type}
 Audiencia objetivo: ${audienceLabel}
@@ -1895,7 +1895,7 @@ Reglas:
         contents: [{ role: 'user', parts: [{ text: promptText }] }],
         config: {
           systemInstruction:
-            'Eres O.L.G.A., asistente de comunicación institucional para escribanías y profesionales del derecho en Paraguay. Devuelve únicamente el objeto JSON solicitado con title y message en español.',
+            'Eres O.L.G.A., asistente de comunicación institucional para empresas, comercios, profesionales y estudios en Paraguay. Devuelve únicamente el objeto JSON solicitado con title y message en español.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,

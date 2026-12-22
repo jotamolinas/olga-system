@@ -228,7 +228,7 @@ export const RegistroOperador: React.FC = () => {
             {/* Logo Oficial Central */}
             <img 
               src="/logo-olga.png?v=3" 
-              alt="O.L.G.A. Notarial" 
+              alt="O.L.G.A." 
               className="h-16 w-auto mx-auto mb-6 object-contain" 
             />
 
@@ -476,7 +476,7 @@ export const RegistroOperador: React.FC = () => {
 
       {/* Pie de Página Minimalista */}
       <footer className="text-center text-xs text-slate-400 mt-8">
-        © {new Date().getFullYear()} O.L.G.A. Notarial • Sistema de Gestión y Emisión Documental
+        © {new Date().getFullYear()} O.L.G.A. • Plataforma Integral de Gestión
       </footer>
     </div>
   );
