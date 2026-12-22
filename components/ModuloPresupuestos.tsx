@@ -1071,6 +1071,10 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     servicios,
     !esAbogado ? { tipo: descuentoTipo, valor: descuentoValor } : undefined
   );
+  const honorariosActivosCount = useMemo(
+    () => servicios.filter((s) => s.activo && esItemHonorarioProfesional(s)).length,
+    [servicios]
+  );
 
   // ============================================================================
   // Accesos directos hacia Facturación y Cobranzas (sin lógica SIFEN aquí)
@@ -1292,7 +1296,16 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
 
   const handleEditarTasa = (id: string, campo: keyof ItemTasaReembolso, valor: any) => {
     setTasas((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, [campo]: valor } : t))
+      prev.map((t) => {
+        if (t.id !== id) return t;
+        const montoNumerico = campo === 'monto' ? Math.max(0, Number(valor) || 0) : Number(t.monto) || 0;
+        const debeAutoActivar = campo === 'monto' && !t.activo && montoNumerico > 0;
+        return {
+          ...t,
+          [campo]: campo === 'monto' ? montoNumerico : valor,
+          ...(debeAutoActivar ? { activo: true } : {}),
+        };
+      })
     );
   };
 
@@ -1316,6 +1329,21 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
   };
 
   // Manejadores de Servicios
+  const servicioUnitarioInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const pendingFocusServicioIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const targetId = pendingFocusServicioIdRef.current;
+    if (!targetId) return;
+    const inputEl = servicioUnitarioInputRefs.current[targetId];
+    if (inputEl) {
+      pendingFocusServicioIdRef.current = null;
+      inputEl.focus();
+      inputEl.select();
+      inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [servicios]);
+
   const handleToggleServicio = (id: string) => {
     setServicios((prev) =>
       prev.map((s) => (s.id === id ? { ...s, activo: !s.activo } : s))
@@ -1328,12 +1356,14 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         if (s.id !== id) return s;
         const actualizado = { ...s, [campo]: valor };
         const cantidad = Number(campo === 'cantidad' ? valor : actualizado.cantidad) || 1;
-        const precioUnitario = Number(campo === 'precioUnitario' ? valor : actualizado.precioUnitario) || 0;
+        const precioUnitario = Math.max(0, Number(campo === 'precioUnitario' ? valor : actualizado.precioUnitario) || 0);
         const total = cantidad * precioUnitario;
         const tipoIva = campo === 'tipoIva' ? valor : actualizado.tipoIva;
+        const debeAutoActivar = campo === 'precioUnitario' && !s.activo && precioUnitario > 0;
 
         return {
           ...actualizado,
+          ...(debeAutoActivar ? { activo: true } : {}),
           cantidad,
           precioUnitario,
           total,
@@ -1363,6 +1393,27 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       esPersonalizado: true,
     };
     setServicios((prev) => [...prev, nuevoServicio]);
+  };
+
+  const handleAgregarHonorario = () => {
+    const nuevoId = `srv-honorario-${Date.now()}`;
+    const nuevoHonorario: ItemServicioHonorario = {
+      id: nuevoId,
+      codigoConcepto: 'HON-PROF',
+      categoriaServicio: 'honorario',
+      descripcion: 'Honorarios Profesionales Notariales (Ley 879/81)',
+      cantidad: 1,
+      precioUnitario: 0,
+      tipoIva: '10',
+      montoExento: 0,
+      montoIva5: 0,
+      montoIva10: 0,
+      total: 0,
+      activo: true,
+      esPersonalizado: true,
+    };
+    pendingFocusServicioIdRef.current = nuevoId;
+    setServicios((prev) => [...prev, nuevoHonorario]);
   };
 
   const handleEliminarServicio = (id: string) => {
@@ -3791,8 +3842,8 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                           ? 'bg-white hover:bg-slate-50/70'
                           : 'bg-slate-900/40 hover:bg-slate-900/80'
                         : modoFondoBlanco
-                          ? 'opacity-45 bg-slate-50/50'
-                          : 'opacity-45 bg-slate-950/40'
+                          ? 'opacity-60 hover:opacity-95 focus-within:opacity-100 bg-slate-50/50'
+                          : 'opacity-60 hover:opacity-95 focus-within:opacity-100 bg-slate-950/40'
                     }`}
                   >
                     <td className="py-2 px-3 text-center print:hidden">
@@ -3850,13 +3901,18 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                     <td className="py-2 px-3 text-right">
                       <input
                         type="number"
-                        value={tasa.monto}
+                        min="0"
+                        value={tasa.monto === 0 ? '' : tasa.monto}
+                        placeholder="0"
                         onChange={(e) => handleEditarTasa(tasa.id, 'monto', Number(e.target.value) || 0)}
-                        disabled={!tasa.activo}
-                        className={`w-full h-8 rounded-lg px-2.5 text-right font-medium text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none print:border-none print:p-0 print:bg-transparent print:text-black ${
-                          modoFondoBlanco
-                            ? 'bg-white border border-slate-200 text-slate-900 focus:border-slate-400'
-                            : 'bg-slate-950 border border-slate-700 text-white focus:border-slate-500'
+                        className={`w-full h-8 rounded-lg px-2.5 text-right font-semibold text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none transition-colors print:border-none print:p-0 print:bg-transparent print:text-black print:shadow-none ${
+                          tasa.activo
+                            ? modoFondoBlanco
+                              ? 'bg-white border border-slate-300 text-slate-950 placeholder:text-slate-400 shadow-2xs hover:border-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
+                              : 'bg-slate-950 border border-slate-500 text-white placeholder:text-slate-500 hover:border-slate-400 focus:border-white focus:ring-2 focus:ring-white/15'
+                            : modoFondoBlanco
+                              ? 'bg-white/90 border border-slate-300/80 text-slate-700 placeholder:text-slate-400 hover:border-slate-400 focus:bg-white focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
+                              : 'bg-slate-950/80 border border-slate-700 text-slate-300 placeholder:text-slate-500 hover:border-slate-500 focus:bg-slate-950 focus:border-white focus:ring-2 focus:ring-white/15'
                         }`}
                       />
                     </td>
@@ -3979,8 +4035,8 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                             ? 'bg-white hover:bg-slate-50/70'
                             : 'bg-slate-900/40 hover:bg-slate-900/80'
                           : modoFondoBlanco
-                            ? 'opacity-45 bg-slate-50/50'
-                            : 'opacity-45 bg-slate-950/40'
+                            ? 'opacity-60 hover:opacity-95 focus-within:opacity-100 bg-slate-50/50'
+                            : 'opacity-60 hover:opacity-95 focus-within:opacity-100 bg-slate-950/40'
                       }`}
                     >
                       <td className="py-2 px-3 text-center print:hidden">
@@ -4031,25 +4087,42 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                           type="number"
                           min="1"
                           value={srv.cantidad}
+                          placeholder="0"
                           onChange={(e) => handleEditarServicio(srv.id, 'cantidad', Number(e.target.value) || 1)}
                           disabled={!srv.activo}
-                          className={`w-16 h-8 rounded-lg px-2 text-center text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none mx-auto print:border-none print:p-0 print:bg-transparent print:text-black ${
-                            modoFondoBlanco
-                              ? 'bg-white border border-slate-200 text-slate-900 focus:border-slate-400'
-                              : 'bg-slate-950 border border-slate-700 text-white focus:border-slate-500'
+                          className={`w-16 h-8 rounded-lg px-2 text-center font-semibold text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none transition-colors mx-auto print:border-none print:p-0 print:bg-transparent print:text-black print:shadow-none ${
+                            srv.activo
+                              ? modoFondoBlanco
+                                ? 'bg-white border border-slate-300 text-slate-950 placeholder:text-slate-400 shadow-2xs hover:border-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
+                                : 'bg-slate-950 border border-slate-500 text-white placeholder:text-slate-500 hover:border-slate-400 focus:border-white focus:ring-2 focus:ring-white/15'
+                              : modoFondoBlanco
+                                ? 'bg-white/70 border border-slate-200 text-slate-500 placeholder:text-slate-400'
+                                : 'bg-slate-950/70 border border-slate-800 text-slate-400 placeholder:text-slate-600'
                           }`}
                         />
                       </td>
                       <td className="py-2 px-3 text-right">
                         <input
+                          ref={(el) => {
+                            if (el) {
+                              servicioUnitarioInputRefs.current[srv.id] = el;
+                            } else {
+                              delete servicioUnitarioInputRefs.current[srv.id];
+                            }
+                          }}
                           type="number"
-                          value={srv.precioUnitario}
+                          min="0"
+                          value={srv.precioUnitario === 0 ? '' : srv.precioUnitario}
+                          placeholder="0"
                           onChange={(e) => handleEditarServicio(srv.id, 'precioUnitario', Number(e.target.value) || 0)}
-                          disabled={!srv.activo}
-                          className={`w-full h-8 rounded-lg px-2.5 text-right font-medium text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none print:border-none print:p-0 print:bg-transparent print:text-black ${
-                            modoFondoBlanco
-                              ? 'bg-white border border-slate-200 text-slate-900 focus:border-slate-400'
-                              : 'bg-slate-950 border border-slate-700 text-white focus:border-slate-500'
+                          className={`w-full h-8 rounded-lg px-2.5 text-right font-semibold text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none transition-colors print:border-none print:p-0 print:bg-transparent print:text-black print:shadow-none ${
+                            srv.activo
+                              ? modoFondoBlanco
+                                ? 'bg-white border border-slate-300 text-slate-950 placeholder:text-slate-400 shadow-2xs hover:border-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
+                                : 'bg-slate-950 border border-slate-500 text-white placeholder:text-slate-500 hover:border-slate-400 focus:border-white focus:ring-2 focus:ring-white/15'
+                              : modoFondoBlanco
+                                ? 'bg-white/90 border border-slate-300/80 text-slate-700 placeholder:text-slate-400 hover:border-slate-400 focus:bg-white focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
+                                : 'bg-slate-950/80 border border-slate-700 text-slate-300 placeholder:text-slate-500 hover:border-slate-500 focus:bg-slate-950 focus:border-white focus:ring-2 focus:ring-white/15'
                           }`}
                         />
                       </td>
@@ -4110,7 +4183,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                     3. Honorarios
                   </h3>
                   <span className={`text-[11px] tabular-nums print:text-slate-600 ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'}`}>
-                    ({servicios.filter((s) => s.activo && esItemHonorarioProfesional(s)).length} ítems activos)
+                    ({honorariosActivosCount} ítems activos)
                   </span>
                 </div>
                 <span className={`text-xs font-semibold tabular-nums print:text-black ${modoFondoBlanco ? 'text-slate-900' : 'text-white'}`}>
@@ -4120,10 +4193,25 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
 
               <div className={`divide-y print:divide-slate-200 ${modoFondoBlanco ? 'divide-slate-200/80' : 'divide-slate-800/80'}`}>
                 {/* Subtotal bruto de honorarios */}
-                <div className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <span className={modoFondoBlanco ? 'text-slate-600 font-medium' : 'text-slate-300 font-medium'}>
-                    Subtotal Bruto de Honorarios Profesionales
-                  </span>
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs flex-wrap">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span className={modoFondoBlanco ? 'text-slate-600 font-medium' : 'text-slate-300 font-medium'}>
+                      Subtotal Bruto de Honorarios Profesionales
+                    </span>
+                    {honorariosActivosCount === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleAgregarHonorario()}
+                        className={`h-7 px-2.5 rounded-md text-[11px] font-medium transition-colors border inline-flex items-center gap-1 cursor-pointer print:hidden ${
+                          modoFondoBlanco
+                            ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400 hover:text-slate-900'
+                            : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 hover:border-slate-500 hover:text-white'
+                        }`}
+                      >
+                        <span>+ Agregar Honorario</span>
+                      </button>
+                    )}
+                  </div>
                   <span className={`font-semibold tabular-nums print:text-black ${modoFondoBlanco ? 'text-slate-900' : 'text-white'}`}>
                     Gs. {liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}
                   </span>
