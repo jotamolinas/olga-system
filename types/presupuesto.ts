@@ -6,6 +6,7 @@
 export type CondicionVenta = 'Contado' | 'Crédito';
 export type TipoComprobante = 'Presupuesto' | 'Factura';
 export type TipoIvaNotarial = 'exenta' | '5' | '10';
+export type GrupoPresupuesto = 'tasas_judiciales' | 'gastos_administrativos' | 'honorarios';
 
 export type CategoriaTasaReembolso = 
   | 'judicial' 
@@ -169,12 +170,13 @@ export const guardarMembreteUsuario = (
 };
 
 /**
- * 2. ESTRUCTURA PARA REEMBOLSO DE IMPUESTOS Y TASAS
+ * 2. ESTRUCTURA PARA GRUPO 1: TASAS JUDICIALES (`tasas_judiciales`)
  * Desembolsos oficiales efectuados por el notario por cuenta y orden del cliente.
  * Suelen ser no computables para IVA o exentos según la normativa notarial paraguaya.
  */
 export interface ItemTasaReembolso {
   id: string;
+  grupo?: GrupoPresupuesto;          // Explícito: 'tasas_judiciales'
   categoria: CategoriaTasaReembolso;
   descripcion: string;
   monto: number;
@@ -193,11 +195,12 @@ export interface ConfigDescuentoHonorarios {
 }
 
 /**
- * 3. ESTRUCTURA PARA VENTAS, SERVICIOS Y HONORARIOS PROFESIONALES
- * Servicios arancelarios y gestiones propias de la escribanía con desglose impositivo.
+ * 3. ESTRUCTURA PARA GRUPOS 2 Y 3: GASTOS ADMINISTRATIVOS (`gastos_administrativos`) Y HONORARIOS (`honorarios`)
+ * Cada ítem persiste y se renderiza estrictamente según su `grupo` explícito.
  */
 export interface ItemServicioHonorario {
   id: string;
+  grupo?: GrupoPresupuesto;          // Explícito: 'gastos_administrativos' | 'honorarios'
   codigoConcepto?: string;           // Código de referencia (ej: 'HON-ESC', 'CERT-DOM')
   categoriaServicio?: CategoriaServicioNotarial; // 'honorario' (descontable) vs 'gasto' (no descontable)
   descripcion: string;
@@ -213,23 +216,36 @@ export interface ItemServicioHonorario {
 }
 
 /**
- * 4. RESUMEN DE TOTALES Y LIQUIDACIÓN TRIBUTARIA
+ * 4. RESUMEN DE TOTALES Y LIQUIDACIÓN TRIBUTARIA POR LOS 3 GRUPOS
  */
 export interface LiquidacionPresupuestoFactura {
-  subtotalTasasReembolso: number;
-  subtotalServiciosExentas: number;
-  subtotalServicios5: number;
-  subtotalServicios10: number;
-  totalVentaServicios: number;
-  subtotalHonorariosBruto: number;
-  descuentoAplicado: number;
-  honorariosNetos: number;
-  subtotalGastosMaterialesServicios: number;
-  subtotalGastosMaterialesTasas: number;
+  subtotalTasasReembolso: number;            // Grupo 1: Tasas Judiciales (Exentas)
+  subtotalGastosAdministrativos: number;     // Grupo 2: Gastos Administrativos
+  subtotalHonorariosBruto: number;           // Grupo 3: Honorarios (Bruto)
+  descuentoAplicado: number;                 // Descuento aplicable únicamente sobre Honorarios
+  honorariosNetos: number;                   // Grupo 3: Honorarios (Neto)
+  subtotalGastosMaterialesServicios: number; // Alias compatible (= subtotalGastosAdministrativos)
+  subtotalGastosMaterialesTasas: number;     // Tasas + Gastos Administrativos
+  gastosExentas: number;
+  gastos5: number;
+  gastos10: number;
+  iva5Gastos: number;
+  iva10Gastos: number;
+  totalIvaGastos: number;
+  honorariosExentasNeto: number;
+  honorarios5Neto: number;
+  honorarios10Neto: number;
+  iva5Honorarios: number;
+  iva10Honorarios: number;
+  totalIvaHonorarios: number;
+  subtotalServiciosExentas: number;          // Exentas de Gastos + Honorarios Netos
+  subtotalServicios5: number;                // Gravadas 5% de Gastos + Honorarios Netos
+  subtotalServicios10: number;               // Gravadas 10% de Gastos + Honorarios Netos
+  totalVentaServicios: number;               // Gastos Administrativos + Honorarios Netos
   iva5: number;
   iva10: number;
   totalIvaLiquidado: number;
-  totalGeneralOperacion: number;     // Reembolsos + Servicios Netos (incluye IVA)
+  totalGeneralOperacion: number;             // Grupo 1 + Grupo 2 + Grupo 3 (Neto)
   totalLetras: string;
 }
 
@@ -239,6 +255,8 @@ export interface LiquidacionPresupuestoFactura {
 export interface EstadoModuloPresupuestoFactura {
   encabezado: EncabezadoFacturaPresupuesto;
   tasasReembolso: ItemTasaReembolso[];
+  gastosAdministrativos?: ItemServicioHonorario[];
+  honorarios?: ItemServicioHonorario[];
   serviciosHonorarios: ItemServicioHonorario[];
   observacionesGenerales: string;
 }
@@ -271,10 +289,13 @@ export const MATERIALES_NOTARIALES_CSJ_2026 = {
 } as const;
 
 /**
- * Clasifica si un ítem de Sección 2 corresponde a Honorarios Profesionales (sujeto a descuento)
- * o a Gastos Administrativos / Materiales / Tasas (nunca descontable).
+ * Clasifica si un ítem corresponde a Honorarios Profesionales (`honorarios`)
+ * o a Gastos Administrativos (`gastos_administrativos`).
+ * Respeta SIEMPRE el campo explícito `grupo` antes de cualquier heurística legacy.
  */
 export const esItemHonorarioProfesional = (item: ItemServicioHonorario): boolean => {
+  if (item.grupo === 'honorarios') return true;
+  if (item.grupo === 'gastos_administrativos' || item.grupo === 'tasas_judiciales') return false;
   if (item.categoriaServicio === 'honorario') return true;
   if (item.categoriaServicio === 'gasto') return false;
 
@@ -285,6 +306,7 @@ export const esItemHonorarioProfesional = (item: ItemServicioHonorario): boolean
   if (
     id === 'srv-honorarios-prof' ||
     id === 'srv-cert-firmas' ||
+    id.startsWith('srv-honorario-') ||
     cod === 'HON-PROF' ||
     cod === 'HON-CERT' ||
     cod === 'HON-IA'
@@ -294,6 +316,7 @@ export const esItemHonorarioProfesional = (item: ItemServicioHonorario): boolean
 
   if (
     id.startsWith('srv-gastos') ||
+    id.startsWith('srv-gasto-') ||
     id.startsWith('srv-mat-') ||
     id.startsWith('srv-cert-dom') ||
     id.startsWith('srv-cert-anot') ||
@@ -353,6 +376,87 @@ export const esItemHonorarioProfesional = (item: ItemServicioHonorario): boolean
 };
 
 /**
+ * Normaliza un ítem asegurando su `grupo` explícito e importes coherentes.
+ */
+export const normalizarItemConGrupo = (
+  item: ItemServicioHonorario,
+  grupoForzado: 'gastos_administrativos' | 'honorarios'
+): ItemServicioHonorario => {
+  const cantidad = Math.max(1, Number(item.cantidad) || 1);
+  const precioUnitario = Math.max(0, Number(item.precioUnitario) || 0);
+  const total = cantidad * precioUnitario;
+  const tipoIva: TipoIvaNotarial =
+    item.tipoIva === 'exenta' ? 'exenta' : item.tipoIva === '5' ? '5' : '10';
+  return {
+    ...item,
+    grupo: grupoForzado,
+    categoriaServicio: grupoForzado === 'honorarios' ? 'honorario' : 'gasto',
+    cantidad,
+    precioUnitario,
+    tipoIva,
+    total,
+    montoExento: tipoIva === 'exenta' ? total : 0,
+    montoIva5: tipoIva === '5' ? total : 0,
+    montoIva10: tipoIva === '10' ? total : 0,
+    activo: Boolean(item.activo),
+  };
+};
+
+/**
+ * Particiona de forma determinista ítems legacy (`servicios`) o ya separados
+ * en los dos arreglos independientes: `gastosAdministrativos` y `honorarios`,
+ * sin duplicar IDs ni mezclar filas entre secciones.
+ */
+export const particionarServiciosPorGrupo = (
+  serviciosLegacy?: ItemServicioHonorario[] | null,
+  gastosGuardados?: ItemServicioHonorario[] | null,
+  honorariosGuardados?: ItemServicioHonorario[] | null
+): {
+  gastosAdministrativos: ItemServicioHonorario[];
+  honorarios: ItemServicioHonorario[];
+} => {
+  const gastos: ItemServicioHonorario[] = [];
+  const honorarios: ItemServicioHonorario[] = [];
+  const idsUsados = new Set<string>();
+
+  const tieneSeparados = Array.isArray(gastosGuardados) || Array.isArray(honorariosGuardados);
+
+  if (tieneSeparados) {
+    if (Array.isArray(honorariosGuardados)) {
+      honorariosGuardados.forEach((item) => {
+        if (!item || !item.id || idsUsados.has(item.id)) return;
+        if (item.grupo && item.grupo !== 'honorarios') return;
+        idsUsados.add(item.id);
+        honorarios.push(normalizarItemConGrupo(item, 'honorarios'));
+      });
+    }
+    if (Array.isArray(gastosGuardados)) {
+      gastosGuardados.forEach((item) => {
+        if (!item || !item.id || idsUsados.has(item.id)) return;
+        if (item.grupo && item.grupo !== 'gastos_administrativos') return;
+        idsUsados.add(item.id);
+        gastos.push(normalizarItemConGrupo(item, 'gastos_administrativos'));
+      });
+    }
+    return { gastosAdministrativos: gastos, honorarios };
+  }
+
+  if (Array.isArray(serviciosLegacy)) {
+    serviciosLegacy.forEach((item) => {
+      if (!item || !item.id || idsUsados.has(item.id)) return;
+      idsUsados.add(item.id);
+      if (esItemHonorarioProfesional(item)) {
+        honorarios.push(normalizarItemConGrupo(item, 'honorarios'));
+      } else {
+        gastos.push(normalizarItemConGrupo(item, 'gastos_administrativos'));
+      }
+    });
+  }
+
+  return { gastosAdministrativos: gastos, honorarios };
+};
+
+/**
  * Calcula el siguiente número correlativo PRES-XXXX a partir de presupuestos guardados.
  */
 export const calcularSiguienteNumeroPresupuesto = (
@@ -375,12 +479,26 @@ export const calcularSiguienteNumeroPresupuesto = (
 };
 
 // ============================================================================
-// VALORES INICIALES POR DEFECTO PARA ESCRIBANÍA (PARAGUAY 2026)
+// LEYENDA DE VALIDEZ Y VARIACIÓN OFICIAL (ESCRIBANÍA)
 // ============================================================================
 
+export const OBSERVACIONES_ESCRIBANIA_DEFAULT =
+  'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los importes correspondientes a Tasas Judiciales, Gastos Administrativos, Aranceles del RUN, Impuestos Municipales y Honorarios están sujetos a variación según la cotización del Dólar, el Jornal Mínimo vigente y el Avalúo Fiscal oficial.';
+
+export const OBSERVACIONES_ESCRIBANIA_LEGACY_DEFAULTS = new Set([
+  'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los importes correspondientes a Tasas Judiciales, Aranceles del RUN e Impuestos Municipales se basan en las liquidaciones oficiales vigentes (Normativa 2026) y están sujetos a variaciones tributarias.',
+  'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los montos de tasas judiciales y registros quedan sujetos a variaciones arancelarias oficiales.',
+]);
+
+// ============================================================================
+// VALORES INICIALES POR DEFECTO PARA ESCRIBANÍA (PARAGUAY 2026) — 3 GRUPOS
+// ============================================================================
+
+/** GRUPO 1: TASAS JUDICIALES (`tasas_judiciales`) */
 export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
   {
     id: 'tasa-jud-venta',
+    grupo: 'tasas_judiciales',
     categoria: 'judicial',
     descripcion: 'Tasas Judiciales de Venta',
     monto: 0,
@@ -389,6 +507,7 @@ export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
   },
   {
     id: 'tasa-jud-prenda',
+    grupo: 'tasas_judiciales',
     categoria: 'hipoteca',
     descripcion: 'Tasas Judiciales de Prenda',
     monto: 0,
@@ -397,6 +516,7 @@ export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
   },
   {
     id: 'tasa-jud-hipoteca',
+    grupo: 'tasas_judiciales',
     categoria: 'hipoteca',
     descripcion: 'Tasas Judiciales de Hipoteca',
     monto: 0,
@@ -405,6 +525,7 @@ export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
   },
   {
     id: 'tasa-imp-asuncion',
+    grupo: 'tasas_judiciales',
     categoria: 'municipal',
     descripcion: 'Tasas Impuesto a la Transferencia (Mun. Asunción)',
     monto: 0,
@@ -413,6 +534,7 @@ export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
   },
   {
     id: 'tasa-imp-opaci',
+    grupo: 'tasas_judiciales',
     categoria: 'municipal',
     descripcion: 'Tasas Impuesto a la Transferencia (OPACI)',
     monto: 0,
@@ -421,6 +543,7 @@ export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
   },
   {
     id: 'tasa-aut-roggio',
+    grupo: 'tasas_judiciales',
     categoria: 'automotor',
     descripcion: 'Tasas de Registro del Automotor',
     monto: 0,
@@ -429,6 +552,7 @@ export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
   },
   {
     id: 'tasa-especiales',
+    grupo: 'tasas_judiciales',
     categoria: 'especial',
     descripcion: 'Tasas Especiales',
     monto: 0,
@@ -437,23 +561,11 @@ export const ITEMS_TASAS_REEMBOLSO_BASE: ItemTasaReembolso[] = [
   },
 ];
 
-export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
-  {
-    id: 'srv-cert-firmas',
-    codigoConcepto: 'HON-CERT',
-    categoriaServicio: 'honorario',
-    descripcion: 'Certificación de firma (Ley 1307/87 - 3 jornales 2026)',
-    cantidad: 1,
-    precioUnitario: 0,
-    tipoIva: '10',
-    montoExento: 0,
-    montoIva5: 0,
-    montoIva10: 0,
-    total: 0,
-    activo: false,
-  },
+/** GRUPO 2: GASTOS ADMINISTRATIVOS (`gastos_administrativos`) */
+export const ITEMS_GASTOS_ADMINISTRATIVOS_BASE: ItemServicioHonorario[] = [
   {
     id: 'srv-gastos-adm',
+    grupo: 'gastos_administrativos',
     codigoConcepto: 'GAST-ADM',
     categoriaServicio: 'gasto',
     descripcion: 'Gastos Administrativos',
@@ -468,6 +580,7 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-cert-catastral',
+    grupo: 'gastos_administrativos',
     codigoConcepto: 'CERT-CAT',
     categoriaServicio: 'gasto',
     descripcion: 'Certificado Catastral-Registral',
@@ -482,6 +595,7 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-cert-anotaciones',
+    grupo: 'gastos_administrativos',
     codigoConcepto: 'CERT-ANOT',
     categoriaServicio: 'gasto',
     descripcion: 'Certificado de Anotaciones Personales - Interdicción',
@@ -496,6 +610,7 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-cert-vigencia',
+    grupo: 'gastos_administrativos',
     codigoConcepto: 'CERT-VIG',
     categoriaServicio: 'gasto',
     descripcion: 'Certificado de Vigencia (Poder / Capitulación / SD / AI)',
@@ -510,6 +625,7 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-cert-municipal',
+    grupo: 'gastos_administrativos',
     codigoConcepto: 'CERT-MUN',
     categoriaServicio: 'gasto',
     descripcion: 'Certificado Municipal (Asunción)',
@@ -524,6 +640,7 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-ande-essap',
+    grupo: 'gastos_administrativos',
     codigoConcepto: 'SERV-PUB',
     categoriaServicio: 'gasto',
     descripcion: 'Certificado ANDE / ESSAP (Asunción)',
@@ -538,6 +655,7 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-expedicion-copias',
+    grupo: 'gastos_administrativos',
     codigoConcepto: 'EXP-COP',
     categoriaServicio: 'gasto',
     descripcion: 'Expedición de Copia',
@@ -552,6 +670,7 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-inscripcion-tasa',
+    grupo: 'gastos_administrativos',
     codigoConcepto: 'INSC-REG',
     categoriaServicio: 'gasto',
     descripcion: 'Inscripción',
@@ -566,6 +685,46 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
   },
 ];
 
+/** GRUPO 3: HONORARIOS (`honorarios`) */
+export const ITEMS_HONORARIOS_BASE: ItemServicioHonorario[] = [
+  {
+    id: 'srv-honorarios-prof',
+    grupo: 'honorarios',
+    codigoConcepto: 'HON-PROF',
+    categoriaServicio: 'honorario',
+    descripcion: 'Honorarios Profesionales Notariales (Ley 879/81)',
+    cantidad: 1,
+    precioUnitario: 0,
+    tipoIva: '10',
+    montoExento: 0,
+    montoIva5: 0,
+    montoIva10: 0,
+    total: 0,
+    activo: false,
+  },
+  {
+    id: 'srv-cert-firmas',
+    grupo: 'honorarios',
+    codigoConcepto: 'HON-CERT',
+    categoriaServicio: 'honorario',
+    descripcion: 'Certificación de firma (Ley 1307/87 - 3 jornales 2026)',
+    cantidad: 1,
+    precioUnitario: 0,
+    tipoIva: '10',
+    montoExento: 0,
+    montoIva5: 0,
+    montoIva10: 0,
+    total: 0,
+    activo: false,
+  },
+];
+
+/** Combinación compatible para consumidores legacy */
+export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
+  ...ITEMS_GASTOS_ADMINISTRATIVOS_BASE,
+  ...ITEMS_HONORARIOS_BASE,
+];
+
 // ============================================================================
 // VALORES INICIALES POR DEFECTO PARA ABOGADOS / ESTUDIOS JURÍDICOS (PARAGUAY)
 // ============================================================================
@@ -573,6 +732,7 @@ export const ITEMS_SERVICIOS_HONORARIOS_BASE: ItemServicioHonorario[] = [
 export const ITEMS_TASAS_ABOGADO_BASE: ItemTasaReembolso[] = [
   {
     id: 'tasa-abog-csj',
+    grupo: 'tasas_judiciales',
     categoria: 'judicial',
     descripcion: 'Tasas Judiciales CSJ',
     monto: 0,
@@ -581,6 +741,7 @@ export const ITEMS_TASAS_ABOGADO_BASE: ItemTasaReembolso[] = [
   },
   {
     id: 'tasa-abog-notif',
+    grupo: 'tasas_judiciales',
     categoria: 'judicial',
     descripcion: 'Gastos de Notificación y Diligenciamiento',
     monto: 0,
@@ -589,6 +750,7 @@ export const ITEMS_TASAS_ABOGADO_BASE: ItemTasaReembolso[] = [
   },
   {
     id: 'tasa-abog-reg',
+    grupo: 'tasas_judiciales',
     categoria: 'especial',
     descripcion: 'Informes / Certificados Registrales y Anotaciones (DGRP)',
     monto: 0,
@@ -597,6 +759,7 @@ export const ITEMS_TASAS_ABOGADO_BASE: ItemTasaReembolso[] = [
   },
   {
     id: 'tasa-abog-otro',
+    grupo: 'tasas_judiciales',
     categoria: 'otro',
     descripcion: 'Otras Tasas Judiciales o Gastos Oficiales de Causa',
     monto: 0,
@@ -608,7 +771,9 @@ export const ITEMS_TASAS_ABOGADO_BASE: ItemTasaReembolso[] = [
 export const ITEMS_SERVICIOS_ABOGADO_BASE: ItemServicioHonorario[] = [
   {
     id: 'srv-abog-hon',
+    grupo: 'honorarios',
     codigoConcepto: 'HON-PROF',
+    categoriaServicio: 'honorario',
     descripcion: 'Honorarios Profesionales',
     cantidad: 1,
     precioUnitario: 0,
@@ -621,7 +786,9 @@ export const ITEMS_SERVICIOS_ABOGADO_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-abog-patrocinio',
+    grupo: 'honorarios',
     codigoConcepto: 'PAT-JUD',
+    categoriaServicio: 'honorario',
     descripcion: 'Patrocinio / Representación Procesal',
     cantidad: 1,
     precioUnitario: 0,
@@ -634,7 +801,9 @@ export const ITEMS_SERVICIOS_ABOGADO_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-abog-escritos',
+    grupo: 'honorarios',
     codigoConcepto: 'RED-ESC',
+    categoriaServicio: 'honorario',
     descripcion: 'Redacción de Escritos/Contratos',
     cantidad: 1,
     precioUnitario: 0,
@@ -647,7 +816,9 @@ export const ITEMS_SERVICIOS_ABOGADO_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-abog-consulta',
+    grupo: 'honorarios',
     codigoConcepto: 'CONS-JUR',
+    categoriaServicio: 'honorario',
     descripcion: 'Consulta Jurídica y Estudio de Antecedentes',
     cantidad: 1,
     precioUnitario: 0,
@@ -660,7 +831,9 @@ export const ITEMS_SERVICIOS_ABOGADO_BASE: ItemServicioHonorario[] = [
   },
   {
     id: 'srv-abog-audiencias',
+    grupo: 'honorarios',
     codigoConcepto: 'AUD-PROC',
+    categoriaServicio: 'honorario',
     descripcion: 'Asistencia a Audiencias y Diligencias Judiciales',
     cantidad: 1,
     precioUnitario: 0,
@@ -692,52 +865,69 @@ export const ENCABEZADO_INICIAL: EncabezadoFacturaPresupuesto = {
 export const ESTADO_INICIAL_PRESUPUESTO_FACTURA: EstadoModuloPresupuestoFactura = {
   encabezado: ENCABEZADO_INICIAL,
   tasasReembolso: ITEMS_TASAS_REEMBOLSO_BASE,
+  gastosAdministrativos: ITEMS_GASTOS_ADMINISTRATIVOS_BASE,
+  honorarios: ITEMS_HONORARIOS_BASE,
   serviciosHonorarios: ITEMS_SERVICIOS_HONORARIOS_BASE,
-  observacionesGenerales: 'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los montos de tasas judiciales y registros quedan sujetos a variaciones arancelarias oficiales.',
+  observacionesGenerales: OBSERVACIONES_ESCRIBANIA_DEFAULT,
 };
 
 /**
- * Función utilitaria de cálculo de totales y liquidación de IVA.
- * El parámetro opcional `descuentoHonorarios` aplica EXCLUSIVAMENTE sobre ítems de Honorarios Profesionales.
+ * Función utilitaria de cálculo estricto por los 3 grupos independientes:
+ * 1) Tasas Judiciales (`tasas_judiciales`)
+ * 2) Gastos Administrativos (`gastos_administrativos`)
+ * 3) Honorarios (`honorarios`)
+ * El parámetro opcional `descuentoHonorarios` aplica EXCLUSIVAMENTE sobre el Grupo 3 (`honorarios`).
  */
-export function calcularLiquidacionPresupuesto(
-  tasas: ItemTasaReembolso[],
-  servicios: ItemServicioHonorario[],
+export function calcularLiquidacionPresupuesto3Grupos(
+  tasasJudiciales: ItemTasaReembolso[],
+  gastosAdministrativos: ItemServicioHonorario[],
+  honorarios: ItemServicioHonorario[],
   descuentoHonorarios?: ConfigDescuentoHonorarios
 ): LiquidacionPresupuestoFactura {
-  // 1. Reembolsos de tasas activas (nunca reciben descuento)
-  const subtotalTasasReembolso = tasas
-    .filter((t) => t.activo)
+  // GRUPO 1: Tasas Judiciales (exentas de IVA, nunca reciben descuento)
+  const subtotalTasasReembolso = (Array.isArray(tasasJudiciales) ? tasasJudiciales : [])
+    .filter((t) => t && t.activo && (!t.grupo || t.grupo === 'tasas_judiciales'))
     .reduce((sum, t) => sum + (Number(t.monto) || 0), 0);
 
-  // 2. Separación estricta entre Honorarios Profesionales y Gastos/Materiales
-  let honorariosExentas = 0;
-  let honorarios5 = 0;
-  let honorarios10 = 0;
-
+  // GRUPO 2: Gastos Administrativos (sin descuento, con desglose de IVA propio)
   let gastosExentas = 0;
   let gastos5 = 0;
   let gastos10 = 0;
 
-  servicios.forEach((item) => {
-    if (!item.activo) return;
+  (Array.isArray(gastosAdministrativos) ? gastosAdministrativos : []).forEach((item) => {
+    if (!item || !item.activo) return;
+    if (item.grupo && item.grupo !== 'gastos_administrativos') return;
     const subtotalItem = (Number(item.cantidad) || 1) * (Number(item.precioUnitario) || 0);
-    const esHon = esItemHonorarioProfesional(item);
-
     if (item.tipoIva === 'exenta') {
-      if (esHon) honorariosExentas += subtotalItem;
-      else gastosExentas += subtotalItem;
+      gastosExentas += subtotalItem;
     } else if (item.tipoIva === '5') {
-      if (esHon) honorarios5 += subtotalItem;
-      else gastos5 += subtotalItem;
+      gastos5 += subtotalItem;
     } else {
-      if (esHon) honorarios10 += subtotalItem;
-      else gastos10 += subtotalItem;
+      gastos10 += subtotalItem;
+    }
+  });
+
+  const subtotalGastosAdministrativos = gastosExentas + gastos5 + gastos10;
+
+  // GRUPO 3: Honorarios (con descuento opcional y desglose de IVA propio)
+  let honorariosExentas = 0;
+  let honorarios5 = 0;
+  let honorarios10 = 0;
+
+  (Array.isArray(honorarios) ? honorarios : []).forEach((item) => {
+    if (!item || !item.activo) return;
+    if (item.grupo && item.grupo !== 'honorarios') return;
+    const subtotalItem = (Number(item.cantidad) || 1) * (Number(item.precioUnitario) || 0);
+    if (item.tipoIva === 'exenta') {
+      honorariosExentas += subtotalItem;
+    } else if (item.tipoIva === '5') {
+      honorarios5 += subtotalItem;
+    } else {
+      honorarios10 += subtotalItem;
     }
   });
 
   const subtotalHonorariosBruto = honorariosExentas + honorarios5 + honorarios10;
-  const subtotalGastosMaterialesServicios = gastosExentas + gastos5 + gastos10;
 
   let descuentoAplicado = 0;
   if (descuentoHonorarios && Number(descuentoHonorarios.valor) > 0 && subtotalHonorariosBruto > 0) {
@@ -763,36 +953,78 @@ export function calcularLiquidacionPresupuesto(
     honorarios10Neto = Math.max(0, honorariosNetos - honorariosExentasNeto - honorarios5Neto);
   }
 
+  // Desglose IVA por grupo (régimen paraguayo: precio con IVA incluido)
+  const iva5Gastos = Math.round(gastos5 / 21);
+  const iva10Gastos = Math.round(gastos10 / 11);
+  const totalIvaGastos = iva5Gastos + iva10Gastos;
+
+  const iva5Honorarios = Math.round(honorarios5Neto / 21);
+  const iva10Honorarios = Math.round(honorarios10Neto / 11);
+  const totalIvaHonorarios = iva5Honorarios + iva10Honorarios;
+
   const subtotalServiciosExentas = gastosExentas + honorariosExentasNeto;
   const subtotalServicios5 = gastos5 + honorarios5Neto;
   const subtotalServicios10 = gastos10 + honorarios10Neto;
 
-  const totalVentaServicios = honorariosNetos + subtotalGastosMaterialesServicios;
-  const subtotalGastosMaterialesTasas = subtotalTasasReembolso + subtotalGastosMaterialesServicios;
+  const totalVentaServicios = subtotalGastosAdministrativos + honorariosNetos;
+  const subtotalGastosMaterialesServicios = subtotalGastosAdministrativos;
+  const subtotalGastosMaterialesTasas = subtotalTasasReembolso + subtotalGastosAdministrativos;
 
-  // Cálculo de liquidación de IVA según régimen paraguayo (precio con IVA incluido)
   const iva5 = Math.round(subtotalServicios5 / 21);
   const iva10 = Math.round(subtotalServicios10 / 11);
   const totalIvaLiquidado = iva5 + iva10;
-  const totalGeneralOperacion = honorariosNetos + subtotalGastosMaterialesServicios + subtotalTasasReembolso;
+
+  // Total General = Grupo 1 (Tasas Judiciales) + Grupo 2 (Gastos Administrativos) + Grupo 3 (Honorarios Netos)
+  const totalGeneralOperacion = subtotalTasasReembolso + subtotalGastosAdministrativos + honorariosNetos;
 
   return {
     subtotalTasasReembolso,
-    subtotalServiciosExentas,
-    subtotalServicios5,
-    subtotalServicios10,
-    totalVentaServicios,
+    subtotalGastosAdministrativos,
     subtotalHonorariosBruto,
     descuentoAplicado,
     honorariosNetos,
     subtotalGastosMaterialesServicios,
     subtotalGastosMaterialesTasas,
+    gastosExentas,
+    gastos5,
+    gastos10,
+    iva5Gastos,
+    iva10Gastos,
+    totalIvaGastos,
+    honorariosExentasNeto,
+    honorarios5Neto,
+    honorarios10Neto,
+    iva5Honorarios,
+    iva10Honorarios,
+    totalIvaHonorarios,
+    subtotalServiciosExentas,
+    subtotalServicios5,
+    subtotalServicios10,
+    totalVentaServicios,
     iva5,
     iva10,
     totalIvaLiquidado,
     totalGeneralOperacion,
-    totalLetras: '', // Calculable mediante convertidor numérico
+    totalLetras: '',
   };
+}
+
+/**
+ * Función utilitaria compatible que particiona un arreglo combinado `servicios`
+ * en los 3 grupos y delega a `calcularLiquidacionPresupuesto3Grupos`.
+ */
+export function calcularLiquidacionPresupuesto(
+  tasas: ItemTasaReembolso[],
+  servicios: ItemServicioHonorario[],
+  descuentoHonorarios?: ConfigDescuentoHonorarios
+): LiquidacionPresupuestoFactura {
+  const { gastosAdministrativos, honorarios } = particionarServiciosPorGrupo(servicios);
+  return calcularLiquidacionPresupuesto3Grupos(
+    tasas,
+    gastosAdministrativos,
+    honorarios,
+    descuentoHonorarios
+  );
 }
 
 /**
@@ -804,6 +1036,8 @@ export interface PlantillaPresupuesto {
   nombre: string;
   descripcion?: string;
   tasas: ItemTasaReembolso[];
+  gastosAdministrativos?: ItemServicioHonorario[];
+  honorarios?: ItemServicioHonorario[];
   servicios: ItemServicioHonorario[];
   observaciones?: string;
   montoEstimadoTotal?: number;

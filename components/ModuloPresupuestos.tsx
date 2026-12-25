@@ -35,16 +35,18 @@ import {
   FilePlus2,
   ShieldCheck,
   Receipt,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import {
   EncabezadoFacturaPresupuesto,
+  GrupoPresupuesto,
   ItemTasaReembolso,
   ItemServicioHonorario,
   TipoComprobante,
   CondicionVenta,
   TipoIvaNotarial,
   CategoriaTasaReembolso,
-  CategoriaServicioNotarial,
   TipoDescuentoHonorarios,
   MembreteEscribaniaConfig,
   PresupuestoToCobranzasPayload,
@@ -52,13 +54,19 @@ import {
   PresupuestoToReciboTasasPayload,
   ENCABEZADO_INICIAL,
   ITEMS_TASAS_REEMBOLSO_BASE,
-  ITEMS_SERVICIOS_HONORARIOS_BASE,
+  ITEMS_GASTOS_ADMINISTRATIVOS_BASE,
+  ITEMS_HONORARIOS_BASE,
   ITEMS_TASAS_ABOGADO_BASE,
   ITEMS_SERVICIOS_ABOGADO_BASE,
   LEY_1307_87_VALORES_2026,
+  OBSERVACIONES_ESCRIBANIA_DEFAULT,
+  OBSERVACIONES_ESCRIBANIA_LEGACY_DEFAULTS,
   esItemHonorarioProfesional,
+  normalizarItemConGrupo,
+  particionarServiciosPorGrupo,
   calcularSiguienteNumeroPresupuesto,
   calcularLiquidacionPresupuesto,
+  calcularLiquidacionPresupuesto3Grupos,
   cargarMembreteUsuario,
   guardarMembreteUsuario,
   MEMBRETE_DEFAULT,
@@ -143,10 +151,14 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
   const planUsuario = String(userProfile?.planActual || userProfile?.plan || '').toLowerCase().trim();
   const esFull = esPlanFull !== undefined ? esPlanFull : planUsuario.includes('full');
   const esAbogado = String(userProfile?.tipoPerfil || '').toLowerCase().trim() === 'abogado';
-  const storageKeyTasas = esAbogado ? 'olga_presupuesto_tasas_abogado' : 'olga_presupuesto_tasas_v2';
-  const storageKeyServicios = esAbogado ? 'olga_presupuesto_servicios_abogado' : 'olga_presupuesto_servicios_v2';
+  const storageKeyTasas = esAbogado ? 'olga_presupuesto_tasas_abogado' : 'olga_presupuesto_tasas_v3';
+  const storageKeyGastos = esAbogado ? 'olga_presupuesto_gastos_abogado' : 'olga_presupuesto_gastos_v3';
+  const storageKeyHonorarios = esAbogado ? 'olga_presupuesto_honorarios_abogado' : 'olga_presupuesto_honorarios_v3';
+  const legacyStorageKeyTasas = esAbogado ? 'olga_presupuesto_tasas_abogado' : 'olga_presupuesto_tasas_v2';
+  const legacyStorageKeyServicios = esAbogado ? 'olga_presupuesto_servicios_abogado' : 'olga_presupuesto_servicios_v2';
   const defaultTasasBase = esAbogado ? ITEMS_TASAS_ABOGADO_BASE : ITEMS_TASAS_REEMBOLSO_BASE;
-  const defaultServiciosBase = esAbogado ? ITEMS_SERVICIOS_ABOGADO_BASE : ITEMS_SERVICIOS_HONORARIOS_BASE;
+  const defaultGastosBase = esAbogado ? [] : ITEMS_GASTOS_ADMINISTRATIVOS_BASE;
+  const defaultHonorariosBase = esAbogado ? ITEMS_SERVICIOS_ABOGADO_BASE : ITEMS_HONORARIOS_BASE;
   const isWhatsAppEnabled =
     typeof canUseWhatsApp === 'boolean'
       ? canUseWhatsApp
@@ -492,59 +504,135 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       'tasa-aut-1': 'Tasa Registro Automotores y Cédula del Automotor (RUN)',
     };
 
-    const existingIds = new Set(lista.map((t) => t.id));
+    const existingIds = new Set<string>();
     let changed = false;
-    const updated = lista.map((t) => {
+    const updated: ItemTasaReembolso[] = [];
+
+    lista.forEach((raw) => {
+      if (!raw || !raw.id || existingIds.has(raw.id)) {
+        changed = true;
+        return;
+      }
+      if (raw.grupo && raw.grupo !== 'tasas_judiciales') {
+        changed = true;
+        return;
+      }
+      existingIds.add(raw.id);
+      let t: ItemTasaReembolso = raw.grupo === 'tasas_judiciales' ? raw : { ...raw, grupo: 'tasas_judiciales' };
+      if (raw.grupo !== 'tasas_judiciales') changed = true;
+
       if (
         t.descripcion === 'Tasas de Registro del Automotor - Roggio' ||
         (t.id === 'tasa-aut-roggio' && t.descripcion.includes('Roggio'))
       ) {
         changed = true;
-        return { ...t, descripcion: 'Tasas de Registro del Automotor' };
-      }
-      if (
+        t = { ...t, descripcion: 'Tasas de Registro del Automotor', grupo: 'tasas_judiciales' };
+      } else if (
         !t.activo &&
         Number(t.monto) === 0 &&
         legacyTasaMap[t.id] &&
         t.descripcion !== legacyTasaMap[t.id]
       ) {
         changed = true;
-        return { ...t, descripcion: legacyTasaMap[t.id] };
+        t = { ...t, descripcion: legacyTasaMap[t.id], grupo: 'tasas_judiciales' };
       }
-      return t;
+      updated.push(t);
     });
-    const faltantes = ITEMS_TASAS_REEMBOLSO_BASE.filter((base) => !existingIds.has(base.id)).map((b) => ({ ...b }));
+
+    const faltantes = ITEMS_TASAS_REEMBOLSO_BASE.filter((base) => !existingIds.has(base.id)).map((b) => ({
+      ...b,
+      grupo: 'tasas_judiciales' as GrupoPresupuesto,
+    }));
     if (faltantes.length > 0) changed = true;
     return { items: changed ? [...updated, ...faltantes] : lista, changed };
   };
 
-  const sanitizarServiciosEscribania = (
+  const sanitizarGastosEscribania = (
     lista: ItemServicioHonorario[]
   ): { items: ItemServicioHonorario[]; changed: boolean } => {
-    const baseServiciosById = new Map(ITEMS_SERVICIOS_HONORARIOS_BASE.map((b) => [b.id, b]));
+    const baseGastosById = new Map(ITEMS_GASTOS_ADMINISTRATIVOS_BASE.map((b) => [b.id, b]));
+    const existingIds = new Set<string>();
     let changed = false;
     const migrated: ItemServicioHonorario[] = [];
 
     lista.forEach((s) => {
-      if (s.id === 'srv-catastral') {
-        if (s.activo || Number(s.precioUnitario) > 0) {
-          migrated.push(s);
-        } else {
-          changed = true;
-        }
+      if (!s || !s.id || existingIds.has(s.id)) {
+        changed = true;
         return;
       }
-      if (
-        s.id === 'srv-honorarios-prof' ||
-        s.descripcion === 'Honorarios Profesionales del Notario Público (Arancel Ley 879/81)'
-      ) {
-        if (s.activo && Number(s.precioUnitario) > 0) {
-          migrated.push(s);
-        } else {
-          changed = true;
-        }
+      // Nunca permitir ítems de otro grupo dentro de Gastos Administrativos
+      if (s.grupo === 'honorarios' || s.grupo === 'tasas_judiciales') {
+        changed = true;
         return;
       }
+      if (!s.grupo && esItemHonorarioProfesional(s)) {
+        changed = true;
+        return;
+      }
+      if (s.id === 'srv-catastral' && !s.activo && Number(s.precioUnitario) === 0) {
+        changed = true;
+        return;
+      }
+
+      existingIds.add(s.id);
+      const base = baseGastosById.get(s.id);
+      if (base) {
+        const esInactivoEnCero = !s.activo && Number(s.precioUnitario) === 0;
+        if (
+          esInactivoEnCero &&
+          (s.descripcion !== base.descripcion ||
+            s.grupo !== 'gastos_administrativos' ||
+            s.categoriaServicio !== 'gasto')
+        ) {
+          changed = true;
+          migrated.push({ ...base, activo: false, grupo: 'gastos_administrativos', categoriaServicio: 'gasto' });
+          return;
+        }
+      }
+
+      if (s.grupo !== 'gastos_administrativos' || s.categoriaServicio !== 'gasto') {
+        changed = true;
+        migrated.push(normalizarItemConGrupo(s, 'gastos_administrativos'));
+        return;
+      }
+      migrated.push(s);
+    });
+
+    const faltantes = ITEMS_GASTOS_ADMINISTRATIVOS_BASE.filter((b) => !existingIds.has(b.id)).map((b) => ({
+      ...b,
+      grupo: 'gastos_administrativos' as GrupoPresupuesto,
+      categoriaServicio: 'gasto' as const,
+    }));
+    if (faltantes.length > 0) changed = true;
+
+    return { items: changed ? [...migrated, ...faltantes] : lista, changed };
+  };
+
+  const sanitizarHonorariosEscribania = (
+    lista: ItemServicioHonorario[]
+  ): { items: ItemServicioHonorario[]; changed: boolean } => {
+    const baseHonById = new Map(ITEMS_HONORARIOS_BASE.map((b) => [b.id, b]));
+    const existingIds = new Set<string>();
+    let changed = false;
+    const migrated: ItemServicioHonorario[] = [];
+
+    lista.forEach((s) => {
+      if (!s || !s.id || existingIds.has(s.id)) {
+        changed = true;
+        return;
+      }
+      // Nunca permitir ítems de otro grupo dentro de Honorarios
+      if (s.grupo === 'gastos_administrativos' || s.grupo === 'tasas_judiciales') {
+        changed = true;
+        return;
+      }
+      if (!s.grupo && !esItemHonorarioProfesional(s)) {
+        changed = true;
+        return;
+      }
+
+      existingIds.add(s.id);
+
       if (
         s.id === 'srv-cert-firmas' &&
         !s.activo &&
@@ -556,7 +644,8 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         changed = true;
         migrated.push({
           ...s,
-          categoriaServicio: s.categoriaServicio || 'honorario',
+          grupo: 'honorarios',
+          categoriaServicio: 'honorario',
           precioUnitario: 0,
           montoExento: 0,
           montoIva5: 0,
@@ -566,88 +655,140 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         return;
       }
 
-      const base = baseServiciosById.get(s.id);
-      if (base) {
-        const necesitaCategoria = !s.categoriaServicio;
-        const esInactivoEnCero = !s.activo && Number(s.precioUnitario) === 0;
-        if (
-          esInactivoEnCero &&
-          (s.descripcion !== base.descripcion ||
-            Number(s.precioUnitario) !== base.precioUnitario ||
-            Number(s.total) !== base.total ||
-            necesitaCategoria)
-        ) {
+      const base = baseHonById.get(s.id);
+      if (base && !s.activo && Number(s.precioUnitario) === 0) {
+        if (s.grupo !== 'honorarios' || s.categoriaServicio !== 'honorario') {
           changed = true;
-          migrated.push({ ...base, activo: false });
+          migrated.push({ ...base, activo: false, grupo: 'honorarios', categoriaServicio: 'honorario' });
           return;
         }
-        if (necesitaCategoria) {
-          changed = true;
-          migrated.push({ ...s, categoriaServicio: base.categoriaServicio });
-          return;
-        }
+      }
+
+      if (s.grupo !== 'honorarios' || s.categoriaServicio !== 'honorario') {
+        changed = true;
+        migrated.push(normalizarItemConGrupo(s, 'honorarios'));
+        return;
       }
       migrated.push(s);
     });
 
-    const migratedIds = new Set(migrated.map((s) => s.id));
-    const faltantes = ITEMS_SERVICIOS_HONORARIOS_BASE.filter((b) => !migratedIds.has(b.id)).map((b) => ({ ...b }));
+    const faltantes = ITEMS_HONORARIOS_BASE.filter((b) => !existingIds.has(b.id)).map((b) => ({
+      ...b,
+      grupo: 'honorarios' as GrupoPresupuesto,
+      categoriaServicio: 'honorario' as const,
+    }));
     if (faltantes.length > 0) changed = true;
 
     return { items: changed ? [...migrated, ...faltantes] : lista, changed };
   };
 
-  // Estado de Tasas y Reembolsos
+  // GRUPO 1: Estado independiente de Tasas Judiciales (`tasas_judiciales`)
   const [tasas, setTasas] = useState<ItemTasaReembolso[]>(() => {
     try {
-      const guardado = localStorage.getItem(storageKeyTasas);
+      const guardado = localStorage.getItem(storageKeyTasas) || localStorage.getItem(legacyStorageKeyTasas);
       if (guardado) {
         const parsed = JSON.parse(guardado);
         if (Array.isArray(parsed)) {
-          if (esAbogado) return parsed;
+          if (esAbogado) {
+            return parsed.map((t: ItemTasaReembolso) => ({ ...t, grupo: 'tasas_judiciales' as GrupoPresupuesto }));
+          }
           const { items, changed } = sanitizarTasasEscribania(parsed);
-          if (changed) {
+          if (changed || !localStorage.getItem(storageKeyTasas)) {
             localStorage.setItem(storageKeyTasas, JSON.stringify(items));
           }
           return items;
         }
       }
     } catch (e) {
-      console.warn('Error leyendo tasas guardadas:', e);
+      console.warn('Error leyendo tasas judiciales guardadas:', e);
     }
-    return defaultTasasBase.map((t) => ({ ...t }));
+    return defaultTasasBase.map((t) => ({ ...t, grupo: 'tasas_judiciales' as GrupoPresupuesto }));
   });
 
-  // Estado de Servicios y Honorarios
-  const [servicios, setServicios] = useState<ItemServicioHonorario[]>(() => {
+  // GRUPO 2: Estado independiente de Gastos Administrativos (`gastos_administrativos`)
+  const [gastosAdministrativos, setGastosAdministrativos] = useState<ItemServicioHonorario[]>(() => {
+    if (esAbogado) return [];
     try {
-      const guardado = localStorage.getItem(storageKeyServicios);
+      const guardado = localStorage.getItem(storageKeyGastos);
       if (guardado) {
         const parsed = JSON.parse(guardado);
         if (Array.isArray(parsed)) {
-          if (esAbogado) return parsed;
-          const { items, changed } = sanitizarServiciosEscribania(parsed);
+          const { items, changed } = sanitizarGastosEscribania(parsed);
           if (changed) {
-            localStorage.setItem(storageKeyServicios, JSON.stringify(items));
+            localStorage.setItem(storageKeyGastos, JSON.stringify(items));
           }
           return items;
         }
       }
+      const legacy = localStorage.getItem(legacyStorageKeyServicios);
+      if (legacy) {
+        const parsedLegacy = JSON.parse(legacy);
+        if (Array.isArray(parsedLegacy)) {
+          const { gastosAdministrativos: gastosMigrados } = particionarServiciosPorGrupo(parsedLegacy);
+          const { items } = sanitizarGastosEscribania(gastosMigrados);
+          localStorage.setItem(storageKeyGastos, JSON.stringify(items));
+          return items;
+        }
+      }
     } catch (e) {
-      console.warn('Error leyendo servicios guardados:', e);
+      console.warn('Error leyendo gastos administrativos guardados:', e);
     }
-    return defaultServiciosBase.map((s) => ({ ...s }));
+    return defaultGastosBase.map((g) => normalizarItemConGrupo(g, 'gastos_administrativos'));
   });
 
-  // Observaciones y condiciones de pago
+  // GRUPO 3: Estado independiente de Honorarios (`honorarios`)
+  const [honorarios, setHonorarios] = useState<ItemServicioHonorario[]>(() => {
+    try {
+      const guardado = localStorage.getItem(storageKeyHonorarios);
+      if (guardado) {
+        const parsed = JSON.parse(guardado);
+        if (Array.isArray(parsed)) {
+          if (esAbogado) {
+            return parsed.map((h: ItemServicioHonorario) => normalizarItemConGrupo(h, 'honorarios'));
+          }
+          const { items, changed } = sanitizarHonorariosEscribania(parsed);
+          if (changed) {
+            localStorage.setItem(storageKeyHonorarios, JSON.stringify(items));
+          }
+          return items;
+        }
+      }
+      const legacy = localStorage.getItem(legacyStorageKeyServicios);
+      if (legacy) {
+        const parsedLegacy = JSON.parse(legacy);
+        if (Array.isArray(parsedLegacy)) {
+          if (esAbogado) {
+            const migrated = parsedLegacy.map((h: ItemServicioHonorario) => normalizarItemConGrupo(h, 'honorarios'));
+            localStorage.setItem(storageKeyHonorarios, JSON.stringify(migrated));
+            return migrated;
+          }
+          const { honorarios: honsMigrados } = particionarServiciosPorGrupo(parsedLegacy);
+          const { items } = sanitizarHonorariosEscribania(honsMigrados);
+          localStorage.setItem(storageKeyHonorarios, JSON.stringify(items));
+          return items;
+        }
+      }
+    } catch (e) {
+      console.warn('Error leyendo honorarios guardados:', e);
+    }
+    return defaultHonorariosBase.map((h) => normalizarItemConGrupo(h, 'honorarios'));
+  });
+
+  // Observaciones y condiciones de pago (Validez 30 días + variación Dólar, Jornal Mínimo y Avalúo Fiscal)
   const [observaciones, setObservaciones] = useState<string>(() => {
     try {
       const guardado = localStorage.getItem('olga_presupuesto_observaciones');
-      if (guardado) return guardado;
+      if (guardado) {
+        if (!esAbogado && OBSERVACIONES_ESCRIBANIA_LEGACY_DEFAULTS.has(guardado.trim())) {
+          localStorage.setItem('olga_presupuesto_observaciones', OBSERVACIONES_ESCRIBANIA_DEFAULT);
+          return OBSERVACIONES_ESCRIBANIA_DEFAULT;
+        }
+        return guardado;
+      }
     } catch {}
     return esAbogado
       ? 'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los montos correspondientes a Tasas Judiciales CSJ y diligenciamientos quedan sujetos a aranceles oficiales vigentes.'
-      : 'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los importes correspondientes a Tasas Judiciales, Aranceles del RUN e Impuestos Municipales se basan en las liquidaciones oficiales vigentes (Normativa 2026) y están sujetos a variaciones tributarias.';
+      : OBSERVACIONES_ESCRIBANIA_DEFAULT;
   });
 
   // Descuento aplicable ÚNICAMENTE sobre Honorarios Profesionales (exclusivo Escribanía)
@@ -683,21 +824,21 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       if (!localStorage.getItem('olga_presupuesto_tasas_abogado')) {
         setTasas((prev) =>
           prev.every((t) => !t.activo && Number(t.monto) === 0 && !t.id.startsWith('tasa-abog-'))
-            ? ITEMS_TASAS_ABOGADO_BASE.map((t) => ({ ...t }))
+            ? ITEMS_TASAS_ABOGADO_BASE.map((t) => ({ ...t, grupo: 'tasas_judiciales' as GrupoPresupuesto }))
             : prev
         );
       }
-      if (!localStorage.getItem('olga_presupuesto_servicios_abogado')) {
-        setServicios((prev) =>
+      if (!localStorage.getItem('olga_presupuesto_honorarios_abogado') && !localStorage.getItem('olga_presupuesto_servicios_abogado')) {
+        setHonorarios((prev) =>
           prev.every((s) => !s.activo && Number(s.precioUnitario) === 0 && !s.id.startsWith('srv-abog-'))
-            ? ITEMS_SERVICIOS_ABOGADO_BASE.map((s) => ({ ...s }))
+            ? ITEMS_SERVICIOS_ABOGADO_BASE.map((s) => normalizarItemConGrupo(s, 'honorarios'))
             : prev
         );
       }
     } catch {}
   }, [esAbogado]);
 
-  // Migración segura de ítems 2025 -> Normativa 2026 y limpieza de valores residuales solo para Escribanía (!esAbogado)
+  // Migración segura y saneamiento estricto por grupo solo para Escribanía (!esAbogado)
   useEffect(() => {
     if (esAbogado) return;
 
@@ -713,18 +854,30 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       return changed ? items : prev;
     });
 
-    setServicios((prev) => {
-      const { items, changed } = sanitizarServiciosEscribania(prev);
+    setGastosAdministrativos((prev) => {
+      const { items, changed } = sanitizarGastosEscribania(prev);
       if (changed) {
         try {
-          if (localStorage.getItem(storageKeyServicios)) {
-            localStorage.setItem(storageKeyServicios, JSON.stringify(items));
+          if (localStorage.getItem(storageKeyGastos)) {
+            localStorage.setItem(storageKeyGastos, JSON.stringify(items));
           }
         } catch {}
       }
       return changed ? items : prev;
     });
-  }, [esAbogado, storageKeyTasas, storageKeyServicios]);
+
+    setHonorarios((prev) => {
+      const { items, changed } = sanitizarHonorariosEscribania(prev);
+      if (changed) {
+        try {
+          if (localStorage.getItem(storageKeyHonorarios)) {
+            localStorage.setItem(storageKeyHonorarios, JSON.stringify(items));
+          }
+        } catch {}
+      }
+      return changed ? items : prev;
+    });
+  }, [esAbogado, storageKeyTasas, storageKeyGastos, storageKeyHonorarios]);
 
   useEffect(() => {
     return () => {
@@ -744,7 +897,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
   const [descargandoPdf, setDescargandoPdf] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveToastMessage, setSaveToastMessage] = useState<string | null>(null);
-  const [pestañaActiva, setPestañaActiva] = useState<'todo' | 'tasas' | 'servicios' | 'resumen'>('todo');
+  const [pestañaActiva, setPestañaActiva] = useState<'todo' | 'tasas' | 'gastos' | 'honorarios' | 'resumen'>('todo');
 
   // Estados para Historial y Gestión de Presupuestos Guardados
   const [presupuestoIdActivo, setPresupuestoIdActivo] = useState<string | null>(null);
@@ -1065,15 +1218,42 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     }
   };
 
-  // Liquidación tributaria en tiempo real (descuento aplica exclusivamente en Escribanía sobre Honorarios)
-  const liquidacion = calcularLiquidacionPresupuesto(
-    tasas,
-    servicios,
-    !esAbogado ? { tipo: descuentoTipo, valor: descuentoValor } : undefined
+  // Liquidación tributaria en tiempo real sumando estrictamente los 3 grupos independientes
+  const liquidacion = useMemo(
+    () =>
+      calcularLiquidacionPresupuesto3Grupos(
+        tasas,
+        gastosAdministrativos,
+        honorarios,
+        !esAbogado ? { tipo: descuentoTipo, valor: descuentoValor } : undefined
+      ),
+    [tasas, gastosAdministrativos, honorarios, esAbogado, descuentoTipo, descuentoValor]
+  );
+
+  const tasasJudicialesRender = useMemo(
+    () => tasas.filter((t) => !t.grupo || t.grupo === 'tasas_judiciales'),
+    [tasas]
+  );
+  const gastosAdministrativosRender = useMemo(
+    () => gastosAdministrativos.filter((g) => g.grupo === 'gastos_administrativos'),
+    [gastosAdministrativos]
+  );
+  const honorariosRender = useMemo(
+    () => honorarios.filter((h) => h.grupo === 'honorarios'),
+    [honorarios]
+  );
+
+  const tasasActivasCount = useMemo(
+    () => tasasJudicialesRender.filter((t) => t.activo).length,
+    [tasasJudicialesRender]
+  );
+  const gastosActivosCount = useMemo(
+    () => gastosAdministrativosRender.filter((g) => g.activo).length,
+    [gastosAdministrativosRender]
   );
   const honorariosActivosCount = useMemo(
-    () => servicios.filter((s) => s.activo && esItemHonorarioProfesional(s)).length,
-    [servicios]
+    () => honorariosRender.filter((h) => h.activo).length,
+    [honorariosRender]
   );
 
   // ============================================================================
@@ -1218,7 +1398,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       clienteDireccion: encabezado.clienteDireccion,
       clienteTelefono: encabezado.clienteTelefono,
       clienteEmail: encabezado.clienteEmail,
-      servicios,
+      servicios: [...gastosAdministrativosRender, ...honorariosRender],
       descuentoTipo,
       descuentoValor,
     });
@@ -1235,7 +1415,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       clienteDireccion: encabezado.clienteDireccion,
       clienteTelefono: encabezado.clienteTelefono,
       clienteEmail: encabezado.clienteEmail,
-      tasas,
+      tasas: tasasJudicialesRender,
       montoFallback: liquidacion.subtotalTasasReembolso,
     });
     if (payload) onEnviarACobranzas(payload);
@@ -1243,6 +1423,11 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
 
   const handleFacturarHonorariosGuardado = (p: any) => {
     if (!onEnviarACobranzas) return;
+    const { gastosAdministrativos: gastosG, honorarios: honsG } = particionarServiciosPorGrupo(
+      Array.isArray(p.servicios) ? p.servicios : [],
+      Array.isArray(p.gastosAdministrativos) ? p.gastosAdministrativos : null,
+      Array.isArray(p.honorarios) ? p.honorarios : null
+    );
     const payload = construirPayloadFacturaHonorarios({
       numeroComprobante: p.numeroComprobante,
       conceptoGeneral: p.conceptoGeneral,
@@ -1252,7 +1437,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       clienteDireccion: p.clienteDireccion,
       clienteTelefono: p.clienteTelefono,
       clienteEmail: p.clienteEmail,
-      servicios: Array.isArray(p.servicios) ? p.servicios : [],
+      servicios: [...gastosG, ...honsG],
       descuentoTipo: p.descuentoTipo,
       descuentoValor: p.descuentoValor,
     });
@@ -1262,6 +1447,11 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
 
   const handleReciboTasasGuardado = (p: any) => {
     if (!onEnviarACobranzas) return;
+    const tasasOrigen = Array.isArray(p.tasasJudiciales)
+      ? p.tasasJudiciales
+      : Array.isArray(p.tasas)
+        ? p.tasas
+        : [];
     const payload = construirPayloadReciboTasas({
       numeroComprobante: p.numeroComprobante,
       conceptoGeneral: p.conceptoGeneral,
@@ -1270,8 +1460,8 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       clienteDireccion: p.clienteDireccion,
       clienteTelefono: p.clienteTelefono,
       clienteEmail: p.clienteEmail,
-      tasas: Array.isArray(p.tasas) ? p.tasas : [],
-      montoFallback: Number(p.subtotalTasasReembolso || 0),
+      tasas: tasasOrigen,
+      montoFallback: Number(p.liquidacion?.subtotalTasasReembolso ?? p.subtotalTasasReembolso ?? 0),
     });
     if (payload) {
       setModalHistorialAbierto(false);
@@ -1287,10 +1477,27 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     setEncabezado((prev) => ({ ...prev, [campo]: valor }));
   };
 
-  // Manejadores de Tasas
+  const moverItemEnLista = <T extends { id: string }>(
+    lista: T[],
+    id: string,
+    direccion: 'up' | 'down'
+  ): T[] => {
+    const idx = lista.findIndex((item) => item.id === id);
+    if (idx < 0) return lista;
+    const targetIdx = direccion === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= lista.length) return lista;
+    const copia = [...lista];
+    const [movido] = copia.splice(idx, 1);
+    copia.splice(targetIdx, 0, movido);
+    return copia;
+  };
+
+  // ============================================================================
+  // GRUPO 1: Manejadores exclusivos de Tasas Judiciales (`tasas_judiciales`)
+  // ============================================================================
   const handleToggleTasa = (id: string) => {
     setTasas((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, activo: !t.activo } : t))
+      prev.map((t) => (t.id === id ? { ...t, activo: !t.activo, grupo: 'tasas_judiciales' } : t))
     );
   };
 
@@ -1303,6 +1510,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         return {
           ...t,
           [campo]: campo === 'monto' ? montoNumerico : valor,
+          grupo: 'tasas_judiciales',
           ...(debeAutoActivar ? { activo: true } : {}),
         };
       })
@@ -1313,8 +1521,11 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     const nuevoId = `tasa-dinamica-${Date.now()}`;
     const nuevaTasa: ItemTasaReembolso = {
       id: nuevoId,
-      categoria: 'otro',
-      descripcion: !esAbogado ? 'Nueva tasa o arancel oficial (RUN / CSJ / Municipal)' : 'Nueva tasa o arancel judicial/administrativo',
+      grupo: 'tasas_judiciales',
+      categoria: 'judicial',
+      descripcion: !esAbogado
+        ? 'Nueva tasa judicial o arancel oficial (RUN / CSJ / Municipal)'
+        : 'Nueva tasa o arancel judicial/administrativo',
       monto: 0,
       tipoIva: 'exenta',
       activo: true,
@@ -1328,44 +1539,80 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     setTasas((prev) => prev.filter((t) => t.id !== id));
   };
 
-  // Manejadores de Servicios
-  const servicioUnitarioInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const pendingFocusServicioIdRef = useRef<string | null>(null);
+  const handleReordenarTasa = (id: string, direccion: 'up' | 'down') => {
+    setTasas((prev) => moverItemEnLista(prev, id, direccion));
+  };
+
+  // ============================================================================
+  // GRUPO 2 y GRUPO 3: Manejadores estrictamente independientes
+  // ============================================================================
+  const gastoUnitarioInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const pendingFocusGastoIdRef = useRef<string | null>(null);
+  const honorarioUnitarioInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const pendingFocusHonorarioIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const targetId = pendingFocusServicioIdRef.current;
+    const targetId = pendingFocusGastoIdRef.current;
     if (!targetId) return;
-    const inputEl = servicioUnitarioInputRefs.current[targetId];
+    const inputEl = gastoUnitarioInputRefs.current[targetId];
     if (inputEl) {
-      pendingFocusServicioIdRef.current = null;
+      pendingFocusGastoIdRef.current = null;
       inputEl.focus();
       inputEl.select();
       inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [servicios]);
+  }, [gastosAdministrativos]);
 
-  const handleToggleServicio = (id: string) => {
-    setServicios((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, activo: !s.activo } : s))
+  useEffect(() => {
+    const targetId = pendingFocusHonorarioIdRef.current;
+    if (!targetId) return;
+    const inputEl = honorarioUnitarioInputRefs.current[targetId];
+    if (inputEl) {
+      pendingFocusHonorarioIdRef.current = null;
+      inputEl.focus();
+      inputEl.select();
+      inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [honorarios]);
+
+  // GRUPO 2: Gastos Administrativos (`gastos_administrativos`)
+  const handleToggleGasto = (id: string) => {
+    setGastosAdministrativos((prev) =>
+      prev.map((g) =>
+        g.id === id
+          ? { ...g, activo: !g.activo, grupo: 'gastos_administrativos', categoriaServicio: 'gasto' }
+          : g
+      )
     );
   };
 
-  const handleEditarServicio = (id: string, campo: keyof ItemServicioHonorario, valor: any) => {
-    setServicios((prev) =>
-      prev.map((s) => {
-        if (s.id !== id) return s;
-        const actualizado = { ...s, [campo]: valor };
-        const cantidad = Number(campo === 'cantidad' ? valor : actualizado.cantidad) || 1;
-        const precioUnitario = Math.max(0, Number(campo === 'precioUnitario' ? valor : actualizado.precioUnitario) || 0);
+  const handleEditarGasto = (id: string, campo: keyof ItemServicioHonorario, valor: any) => {
+    setGastosAdministrativos((prev) =>
+      prev.map((g) => {
+        if (g.id !== id) return g;
+        const actualizado = { ...g, [campo]: valor };
+        const cantidad = Math.max(1, Number(campo === 'cantidad' ? valor : actualizado.cantidad) || 1);
+        const precioUnitario = Math.max(
+          0,
+          Number(campo === 'precioUnitario' ? valor : actualizado.precioUnitario) || 0
+        );
         const total = cantidad * precioUnitario;
-        const tipoIva = campo === 'tipoIva' ? valor : actualizado.tipoIva;
-        const debeAutoActivar = campo === 'precioUnitario' && !s.activo && precioUnitario > 0;
+        const tipoIva: TipoIvaNotarial =
+          (campo === 'tipoIva' ? valor : actualizado.tipoIva) === 'exenta'
+            ? 'exenta'
+            : (campo === 'tipoIva' ? valor : actualizado.tipoIva) === '5'
+              ? '5'
+              : '10';
+        const debeAutoActivar = campo === 'precioUnitario' && !g.activo && precioUnitario > 0;
 
         return {
           ...actualizado,
+          grupo: 'gastos_administrativos',
+          categoriaServicio: 'gasto',
           ...(debeAutoActivar ? { activo: true } : {}),
           cantidad,
           precioUnitario,
+          tipoIva,
           total,
           montoExento: tipoIva === 'exenta' ? total : 0,
           montoIva5: tipoIva === '5' ? total : 0,
@@ -1375,13 +1622,14 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     );
   };
 
-  const handleAgregarServicio = () => {
-    const nuevoId = `srv-dinamico-${Date.now()}`;
-    const nuevoServicio: ItemServicioHonorario = {
+  const handleAgregarGasto = () => {
+    const nuevoId = `srv-gasto-${Date.now()}`;
+    const nuevoGasto: ItemServicioHonorario = {
       id: nuevoId,
-      codigoConcepto: !esAbogado ? 'HON-EXTRA' : 'SERV-EXTRA',
-      categoriaServicio: !esAbogado ? 'honorario' : undefined,
-      descripcion: 'Nuevo concepto de servicio o diligencia notarial',
+      grupo: 'gastos_administrativos',
+      codigoConcepto: 'GAST-EXTRA',
+      categoriaServicio: 'gasto',
+      descripcion: 'Nuevo gasto administrativo o diligenciamiento',
       cantidad: 1,
       precioUnitario: 0,
       tipoIva: '10',
@@ -1392,16 +1640,75 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       activo: true,
       esPersonalizado: true,
     };
-    setServicios((prev) => [...prev, nuevoServicio]);
+    pendingFocusGastoIdRef.current = nuevoId;
+    setGastosAdministrativos((prev) => [...prev, nuevoGasto]);
+  };
+
+  const handleEliminarGasto = (id: string) => {
+    setGastosAdministrativos((prev) => prev.filter((g) => g.id !== id));
+  };
+
+  const handleReordenarGasto = (id: string, direccion: 'up' | 'down') => {
+    setGastosAdministrativos((prev) => moverItemEnLista(prev, id, direccion));
+  };
+
+  // GRUPO 3: Honorarios (`honorarios`) — NUNCA toca ni duplica en `gastos_administrativos`
+  const handleToggleHonorario = (id: string) => {
+    setHonorarios((prev) =>
+      prev.map((h) =>
+        h.id === id
+          ? { ...h, activo: !h.activo, grupo: 'honorarios', categoriaServicio: 'honorario' }
+          : h
+      )
+    );
+  };
+
+  const handleEditarHonorario = (id: string, campo: keyof ItemServicioHonorario, valor: any) => {
+    setHonorarios((prev) =>
+      prev.map((h) => {
+        if (h.id !== id) return h;
+        const actualizado = { ...h, [campo]: valor };
+        const cantidad = Math.max(1, Number(campo === 'cantidad' ? valor : actualizado.cantidad) || 1);
+        const precioUnitario = Math.max(
+          0,
+          Number(campo === 'precioUnitario' ? valor : actualizado.precioUnitario) || 0
+        );
+        const total = cantidad * precioUnitario;
+        const tipoIva: TipoIvaNotarial =
+          (campo === 'tipoIva' ? valor : actualizado.tipoIva) === 'exenta'
+            ? 'exenta'
+            : (campo === 'tipoIva' ? valor : actualizado.tipoIva) === '5'
+              ? '5'
+              : '10';
+        const debeAutoActivar = campo === 'precioUnitario' && !h.activo && precioUnitario > 0;
+
+        return {
+          ...actualizado,
+          grupo: 'honorarios',
+          categoriaServicio: 'honorario',
+          ...(debeAutoActivar ? { activo: true } : {}),
+          cantidad,
+          precioUnitario,
+          tipoIva,
+          total,
+          montoExento: tipoIva === 'exenta' ? total : 0,
+          montoIva5: tipoIva === '5' ? total : 0,
+          montoIva10: tipoIva === '10' ? total : 0,
+        };
+      })
+    );
   };
 
   const handleAgregarHonorario = () => {
     const nuevoId = `srv-honorario-${Date.now()}`;
     const nuevoHonorario: ItemServicioHonorario = {
       id: nuevoId,
-      codigoConcepto: 'HON-PROF',
+      grupo: 'honorarios',
+      codigoConcepto: !esAbogado ? 'HON-PROF' : 'SERV-EXTRA',
       categoriaServicio: 'honorario',
-      descripcion: 'Honorarios Profesionales Notariales (Ley 879/81)',
+      descripcion: !esAbogado
+        ? 'Honorarios Profesionales Notariales (Ley 879/81)'
+        : 'Nuevo concepto de honorario o servicio jurídico',
       cantidad: 1,
       precioUnitario: 0,
       tipoIva: '10',
@@ -1412,12 +1719,16 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       activo: true,
       esPersonalizado: true,
     };
-    pendingFocusServicioIdRef.current = nuevoId;
-    setServicios((prev) => [...prev, nuevoHonorario]);
+    pendingFocusHonorarioIdRef.current = nuevoId;
+    setHonorarios((prev) => [...prev, nuevoHonorario]);
   };
 
-  const handleEliminarServicio = (id: string) => {
-    setServicios((prev) => prev.filter((s) => s.id !== id));
+  const handleEliminarHonorario = (id: string) => {
+    setHonorarios((prev) => prev.filter((h) => h.id !== id));
+  };
+
+  const handleReordenarHonorario = (id: string, direccion: 'up' | 'down') => {
+    setHonorarios((prev) => moverItemEnLista(prev, id, direccion));
   };
 
   // Sincronización en tiempo real de Presupuestos Guardados (persiste al recargar y actualiza al guardar)
@@ -1534,12 +1845,45 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       localidad: p.localidad || 'Asunción',
     });
 
-    if (Array.isArray(p.tasas)) {
-      setTasas(p.tasas);
+    const tasasCargadas = Array.isArray(p.tasasJudiciales)
+      ? p.tasasJudiciales
+      : Array.isArray(p.tasas)
+        ? p.tasas
+        : null;
+    if (tasasCargadas) {
+      setTasas(
+        tasasCargadas.map((t: ItemTasaReembolso) => ({
+          ...t,
+          grupo: 'tasas_judiciales' as GrupoPresupuesto,
+        }))
+      );
     }
-    if (Array.isArray(p.servicios)) {
-      setServicios(p.servicios);
+
+    if (esAbogado) {
+      const honsAbog = Array.isArray(p.honorarios)
+        ? p.honorarios
+        : Array.isArray(p.servicios)
+          ? p.servicios
+          : null;
+      if (honsAbog) {
+        setHonorarios(honsAbog.map((h: ItemServicioHonorario) => normalizarItemConGrupo(h, 'honorarios')));
+      }
+      setGastosAdministrativos([]);
+    } else if (
+      Array.isArray(p.gastosAdministrativos) ||
+      Array.isArray(p.honorarios) ||
+      Array.isArray(p.servicios)
+    ) {
+      const { gastosAdministrativos: gastosCargados, honorarios: honorariosCargados } =
+        particionarServiciosPorGrupo(
+          Array.isArray(p.servicios) ? p.servicios : null,
+          Array.isArray(p.gastosAdministrativos) ? p.gastosAdministrativos : null,
+          Array.isArray(p.honorarios) ? p.honorarios : null
+        );
+      setGastosAdministrativos(gastosCargados);
+      setHonorarios(honorariosCargados);
     }
+
     if (typeof p.observaciones === 'string') {
       setObservaciones(p.observaciones);
     }
@@ -1627,8 +1971,11 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
 
       try {
         localStorage.setItem('olga_presupuesto_encabezado', JSON.stringify(encabezadoPersistido));
-        localStorage.setItem(storageKeyTasas, JSON.stringify(tasas));
-        localStorage.setItem(storageKeyServicios, JSON.stringify(servicios));
+        localStorage.setItem(storageKeyTasas, JSON.stringify(tasasJudicialesRender));
+        if (!esAbogado) {
+          localStorage.setItem(storageKeyGastos, JSON.stringify(gastosAdministrativosRender));
+        }
+        localStorage.setItem(storageKeyHonorarios, JSON.stringify(honorariosRender));
         localStorage.setItem('olga_presupuesto_observaciones', observaciones ?? '');
         if (!esAbogado) {
           localStorage.setItem(
@@ -1640,6 +1987,45 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       } catch (localErr) {
         console.warn('No se pudo actualizar respaldo localStorage de presupuesto:', localErr);
       }
+
+      const tasasSerializadas = tasasJudicialesRender.map((t) => ({
+        id: t.id || `tasa-${Date.now()}`,
+        grupo: 'tasas_judiciales' as GrupoPresupuesto,
+        categoria: t.categoria || 'otro',
+        descripcion: t.descripcion || '',
+        monto: Number(t.monto) || 0,
+        tipoIva: t.tipoIva || 'exenta',
+        activo: Boolean(t.activo),
+        numeroComprobantePago: t.numeroComprobantePago || '',
+        observacion: t.observacion || '',
+      }));
+
+      const serializarServicioPorGrupo = (
+        s: ItemServicioHonorario,
+        grupoForzado: 'gastos_administrativos' | 'honorarios'
+      ) => ({
+        id: s.id || `srv-${Date.now()}`,
+        grupo: grupoForzado,
+        codigoConcepto: s.codigoConcepto || '',
+        categoriaServicio: grupoForzado === 'honorarios' ? 'honorario' : 'gasto',
+        descripcion: s.descripcion || '',
+        cantidad: Number(s.cantidad) || 1,
+        precioUnitario: Number(s.precioUnitario) || 0,
+        tipoIva: s.tipoIva || '10',
+        montoExento: Number(s.montoExento) || 0,
+        montoIva5: Number(s.montoIva5) || 0,
+        montoIva10: Number(s.montoIva10) || 0,
+        total: Number(s.total) || 0,
+        activo: Boolean(s.activo),
+        esPersonalizado: Boolean(s.esPersonalizado),
+      });
+
+      const gastosSerializados = gastosAdministrativosRender.map((g) =>
+        serializarServicioPorGrupo(g, 'gastos_administrativos')
+      );
+      const honorariosSerializados = honorariosRender.map((h) =>
+        serializarServicioPorGrupo(h, 'honorarios')
+      );
 
       const ownerWorkspaceId = effectiveWorkspaceId || authenticatedUser.uid;
       const sanitizedPayload = limpiarParaFirestore({
@@ -1659,31 +2045,13 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         clienteEmail: encabezadoPersistido.clienteEmail || '',
         conceptoGeneral: encabezadoPersistido.conceptoGeneral || '',
         localidad: encabezadoPersistido.localidad || 'Asunción',
-        tasas: tasas.map((t) => ({
-          id: t.id || `tasa-${Date.now()}`,
-          categoria: t.categoria || 'otro',
-          descripcion: t.descripcion || '',
-          monto: Number(t.monto) || 0,
-          tipoIva: t.tipoIva || 'exenta',
-          activo: Boolean(t.activo),
-          numeroComprobantePago: t.numeroComprobantePago || '',
-          observacion: t.observacion || '',
-        })),
-        servicios: servicios.map((s) => ({
-          id: s.id || `srv-${Date.now()}`,
-          codigoConcepto: s.codigoConcepto || '',
-          ...(s.categoriaServicio ? { categoriaServicio: s.categoriaServicio } : {}),
-          descripcion: s.descripcion || '',
-          cantidad: Number(s.cantidad) || 1,
-          precioUnitario: Number(s.precioUnitario) || 0,
-          tipoIva: s.tipoIva || '10',
-          montoExento: Number(s.montoExento) || 0,
-          montoIva5: Number(s.montoIva5) || 0,
-          montoIva10: Number(s.montoIva10) || 0,
-          total: Number(s.total) || 0,
-          activo: Boolean(s.activo),
-          esPersonalizado: Boolean(s.esPersonalizado),
-        })),
+        // 3 grupos explícitos e independientes
+        tasasJudiciales: tasasSerializadas,
+        gastosAdministrativos: gastosSerializados,
+        honorarios: honorariosSerializados,
+        // Campos compatibles para consumidores legacy
+        tasas: tasasSerializadas,
+        servicios: [...gastosSerializados, ...honorariosSerializados],
         ...(!esAbogado
           ? {
               descuentoTipo,
@@ -1693,6 +2061,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         observaciones: observaciones ?? '',
         liquidacion: {
           subtotalTasasReembolso: Number(liquidacion.subtotalTasasReembolso) || 0,
+          subtotalGastosAdministrativos: Number(liquidacion.subtotalGastosAdministrativos) || 0,
           totalVentaServicios: Number(liquidacion.totalVentaServicios) || 0,
           ...(!esAbogado
             ? {
@@ -1701,6 +2070,12 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                 honorariosNetos: Number(liquidacion.honorariosNetos) || 0,
                 subtotalGastosMaterialesServicios: Number(liquidacion.subtotalGastosMaterialesServicios) || 0,
                 subtotalGastosMaterialesTasas: Number(liquidacion.subtotalGastosMaterialesTasas) || 0,
+                iva5Gastos: Number(liquidacion.iva5Gastos) || 0,
+                iva10Gastos: Number(liquidacion.iva10Gastos) || 0,
+                totalIvaGastos: Number(liquidacion.totalIvaGastos) || 0,
+                iva5Honorarios: Number(liquidacion.iva5Honorarios) || 0,
+                iva10Honorarios: Number(liquidacion.iva10Honorarios) || 0,
+                totalIvaHonorarios: Number(liquidacion.totalIvaHonorarios) || 0,
               }
             : {}),
           iva5: Number(liquidacion.iva5) || 0,
@@ -1809,15 +2184,19 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       timbrado: membrete.timbradoNumero || ENCABEZADO_INICIAL.timbrado,
       fechaVencimientoValidez: membrete.timbradoVigenciaFin || ENCABEZADO_INICIAL.fechaVencimientoValidez,
     });
-    setTasas(defaultTasasBase.map((t) => ({ ...t })));
-    setServicios(defaultServiciosBase.map((s) => ({ ...s })));
-    setObservaciones(
-      'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los importes correspondientes a Tasas Judiciales, Aranceles del RUN e Impuestos Municipales se basan en las liquidaciones oficiales vigentes (Normativa 2026) y están sujetos a variaciones tributarias.'
+    setTasas(defaultTasasBase.map((t) => ({ ...t, grupo: 'tasas_judiciales' as GrupoPresupuesto })));
+    setGastosAdministrativos(
+      defaultGastosBase.map((g) => normalizarItemConGrupo(g, 'gastos_administrativos'))
     );
+    setHonorarios(defaultHonorariosBase.map((h) => normalizarItemConGrupo(h, 'honorarios')));
+    setObservaciones(OBSERVACIONES_ESCRIBANIA_DEFAULT);
     try {
       localStorage.removeItem('olga_presupuesto_encabezado');
       localStorage.removeItem(storageKeyTasas);
-      localStorage.removeItem(storageKeyServicios);
+      localStorage.removeItem(storageKeyGastos);
+      localStorage.removeItem(storageKeyHonorarios);
+      localStorage.removeItem(legacyStorageKeyTasas);
+      localStorage.removeItem(legacyStorageKeyServicios);
       localStorage.removeItem('olga_presupuesto_observaciones');
       localStorage.removeItem('olga_presupuesto_descuento');
     } catch {}
@@ -1844,17 +2223,23 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         timbrado: membrete.timbradoNumero || ENCABEZADO_INICIAL.timbrado,
         fechaVencimientoValidez: membrete.timbradoVigenciaFin || ENCABEZADO_INICIAL.fechaVencimientoValidez,
       });
-      setTasas(defaultTasasBase.map((t) => ({ ...t })));
-      setServicios(defaultServiciosBase.map((s) => ({ ...s })));
+      setTasas(defaultTasasBase.map((t) => ({ ...t, grupo: 'tasas_judiciales' as GrupoPresupuesto })));
+      setGastosAdministrativos(
+        defaultGastosBase.map((g) => normalizarItemConGrupo(g, 'gastos_administrativos'))
+      );
+      setHonorarios(defaultHonorariosBase.map((h) => normalizarItemConGrupo(h, 'honorarios')));
       setObservaciones(
         esAbogado
           ? 'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los montos correspondientes a Tasas Judiciales CSJ y diligenciamientos quedan sujetos a aranceles oficiales vigentes.'
-          : 'Validez del presupuesto: 30 días a partir de la fecha de emisión. Los importes correspondientes a Tasas Judiciales, Aranceles del RUN e Impuestos Municipales se basan en las liquidaciones oficiales vigentes (Normativa 2026) y están sujetos a variaciones tributarias.'
+          : OBSERVACIONES_ESCRIBANIA_DEFAULT
       );
       try {
         localStorage.removeItem('olga_presupuesto_encabezado');
         localStorage.removeItem(storageKeyTasas);
-        localStorage.removeItem(storageKeyServicios);
+        localStorage.removeItem(storageKeyGastos);
+        localStorage.removeItem(storageKeyHonorarios);
+        localStorage.removeItem(legacyStorageKeyTasas);
+        localStorage.removeItem(legacyStorageKeyServicios);
         localStorage.removeItem('olga_presupuesto_observaciones');
         if (!esAbogado) {
           localStorage.removeItem('olga_presupuesto_descuento');
@@ -1966,6 +2351,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
             if (matchIdx >= 0) {
               next[matchIdx] = {
                 ...next[matchIdx],
+                grupo: 'tasas_judiciales',
                 descripcion: desc || next[matchIdx].descripcion,
                 categoria,
                 monto,
@@ -1974,6 +2360,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
             } else {
               next.push({
                 id: `tasa-ia-${Date.now()}-${idx}`,
+                grupo: 'tasas_judiciales',
                 categoria,
                 descripcion: desc || 'Tasa judicial / gasto oficial',
                 monto,
@@ -1988,7 +2375,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       }
 
       if (Array.isArray(parsed.honorarios) && parsed.honorarios.length > 0) {
-        setServicios((prev) => {
+        setHonorarios((prev) => {
           const next = [...prev];
           parsed.honorarios!.forEach((aiHon, idx) => {
             const desc = String(aiHon?.descripcion || '').trim();
@@ -2011,6 +2398,8 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
             });
 
             const itemBase: Partial<ItemServicioHonorario> = {
+              grupo: 'honorarios',
+              categoriaServicio: 'honorario',
               descripcion: desc || 'Honorarios Profesionales',
               cantidad,
               precioUnitario,
@@ -2030,7 +2419,9 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
             } else {
               next.push({
                 id: `srv-ia-${Date.now()}-${idx}`,
+                grupo: 'honorarios',
                 codigoConcepto: 'HON-IA',
+                categoriaServicio: 'honorario',
                 descripcion: itemBase.descripcion!,
                 cantidad,
                 precioUnitario,
@@ -2134,14 +2525,36 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       clienteDocumento: encabezado.clienteRucCI,
       clienteTelefono: encabezado.clienteTelefono,
       clienteDireccion: encabezado.clienteDireccion,
-      tasas: tasas
+      tasas: tasasJudicialesRender
         .filter((t) => t.activo)
         .map((t) => ({
           descripcion: t.descripcion,
           monto: Number(t.monto) || 0,
           numeroComprobantePago: t.numeroComprobantePago,
         })),
-      servicios: servicios
+      ...(!esAbogado
+        ? {
+            gastosAdministrativos: gastosAdministrativosRender
+              .filter((g) => g.activo)
+              .map((g) => ({
+                descripcion: g.descripcion,
+                cantidad: Number(g.cantidad) || 1,
+                precioUnitario: Number(g.precioUnitario) || 0,
+                total: Number(g.total) || (Number(g.cantidad) || 1) * (Number(g.precioUnitario) || 0),
+                tipoIva: g.tipoIva,
+              })),
+            honorarios: honorariosRender
+              .filter((h) => h.activo)
+              .map((h) => ({
+                descripcion: h.descripcion,
+                cantidad: Number(h.cantidad) || 1,
+                precioUnitario: Number(h.precioUnitario) || 0,
+                total: Number(h.total) || (Number(h.cantidad) || 1) * (Number(h.precioUnitario) || 0),
+                tipoIva: h.tipoIva,
+              })),
+          }
+        : {}),
+      servicios: [...gastosAdministrativosRender, ...honorariosRender]
         .filter((s) => s.activo)
         .map((s) => ({
           descripcion: s.descripcion,
@@ -2154,6 +2567,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       subtotalServicios: Number(liquidacion.totalVentaServicios) || 0,
       ...(!esAbogado
         ? {
+            subtotalGastosAdministrativos: Number(liquidacion.subtotalGastosAdministrativos) || 0,
             subtotalHonorarios: Number(liquidacion.subtotalHonorariosBruto) || 0,
             descuentoTipo,
             descuentoValor: Math.max(0, Number(descuentoValor) || 0),
@@ -2162,10 +2576,15 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
             subtotalGastosMaterialesTasas: Number(liquidacion.subtotalGastosMaterialesTasas) || 0,
           }
         : {}),
+      iva5: Number(liquidacion.iva5) || 0,
+      iva10: Number(liquidacion.iva10) || 0,
+      subtotalServiciosExentas: Number(liquidacion.subtotalServiciosExentas) || 0,
+      subtotalServicios5: Number(liquidacion.subtotalServicios5) || 0,
+      subtotalServicios10: Number(liquidacion.subtotalServicios10) || 0,
       totalIva: Number(liquidacion.totalIvaLiquidado) || 0,
       totalGeneral: Number(liquidacion.totalGeneralOperacion) || 0,
       totalLetras: liquidacion.totalLetras,
-      notas: observaciones,
+      notas: observaciones || OBSERVACIONES_ESCRIBANIA_DEFAULT,
     };
   };
 
@@ -2222,8 +2641,9 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         (encabezado.conceptoGeneral || '').trim() ||
         (esAbogado ? 'Servicios Jurídicos y Patrocinio Procesal' : 'Servicios y Gestiones Notariales');
 
-      const tasasActivas = tasas.filter((t) => t.activo);
-      const serviciosActivos = servicios.filter((s) => s.activo);
+      const tasasActivas = tasasJudicialesRender.filter((t) => t.activo);
+      const gastosActivos = gastosAdministrativosRender.filter((g) => g.activo);
+      const honorariosActivos = honorariosRender.filter((h) => h.activo);
 
       const lineasTasas =
         tasasActivas.length > 0
@@ -2231,17 +2651,24 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
               (t, i) =>
                 `${i + 1}. ${t.descripcion}${t.numeroComprobantePago ? ` (Comp.: ${t.numeroComprobantePago})` : ''} — Gs. ${Number(t.monto || 0).toLocaleString('es-PY')}`
             )
-          : ['Sin tasas judiciales o aranceles adicionales asignados.'];
+          : ['Sin tasas judiciales asignadas.'];
 
-      const lineasServicios =
-        serviciosActivos.length > 0
-          ? serviciosActivos.map((s, i) => {
-              const cant = Number(s.cantidad) || 1;
-              const unit = Number(s.precioUnitario) || 0;
-              const tot = Number(s.total ?? cant * unit) || 0;
-              const ivaTxt = s.tipoIva === 'exenta' ? 'Exenta' : `IVA ${s.tipoIva}%`;
-              return `${i + 1}. ${s.descripcion} | Cant.: ${cant} x Gs. ${unit.toLocaleString('es-PY')} (${ivaTxt}) = Gs. ${tot.toLocaleString('es-PY')}`;
-            })
+      const formatearLineaItem = (item: ItemServicioHonorario, i: number) => {
+        const cant = Number(item.cantidad) || 1;
+        const unit = Number(item.precioUnitario) || 0;
+        const tot = Number(item.total ?? cant * unit) || 0;
+        const ivaTxt = item.tipoIva === 'exenta' ? 'Exenta' : `IVA ${item.tipoIva}%`;
+        return `${i + 1}. ${item.descripcion} | Cant.: ${cant} x Gs. ${unit.toLocaleString('es-PY')} (${ivaTxt}) = Gs. ${tot.toLocaleString('es-PY')}`;
+      };
+
+      const lineasGastos =
+        gastosActivos.length > 0
+          ? gastosActivos.map(formatearLineaItem)
+          : ['Sin gastos administrativos cargados.'];
+
+      const lineasHonorarios =
+        honorariosActivos.length > 0
+          ? honorariosActivos.map(formatearLineaItem)
           : ['Sin honorarios cargados.'];
 
       const nombrePrincipalDoc = sanitizarDatoReal(membrete.nombreNotario || membrete.nombreEscribania);
@@ -2270,7 +2697,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
           ? 'PRESUPUESTO DE HONORARIOS Y GASTOS JURÍDICOS'
           : 'PRESUPUESTO DE HONORARIOS Y GASTOS NOTARIALES',
         `Comprobante: ${encabezado.tipoComprobante || 'Presupuesto'} N.º ${numComp}`,
-        `Fecha de Emisión: ${encabezado.fechaEmision || new Date().toISOString().slice(0, 10)}   |   Condición: ${encabezado.condicionVenta || 'Contado'}`,
+        `Fecha de Emisión: ${encabezado.fechaEmision || new Date().toISOString().slice(0, 10)}   |   Condición: ${encabezado.condicionVenta || 'Contado'}   |   Validez: 30 días`,
         '',
         'DATOS DEL CLIENTE Y CONCEPTO:',
         `• Cliente / Razón Social: ${clienteNom}`,
@@ -2281,34 +2708,56 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         '',
         esAbogado
           ? 'I. TASAS JUDICIALES, ARANCELES Y REEMBOLSOS OFICIALES (EXENTAS DE IVA):'
-          : 'I. TASAS JUDICIALES, ARANCELES (RUN / CSJ) Y REEMBOLSOS OFICIALES (EXENTAS DE IVA):',
+          : 'I. TASAS JUDICIALES (EXENTAS DE IVA):',
         ...lineasTasas,
-        `Subtotal Tasas y Reembolsos: Gs. ${liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}`,
+        `Subtotal Tasas Judiciales: Gs. ${liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}`,
         '',
-        `II. ${esAbogado ? 'SERVICIOS JURÍDICOS Y HONORARIOS PROFESIONALES' : 'SERVICIOS NOTARIALES, HONORARIOS Y MATERIALES'}:`,
-        ...lineasServicios,
-        `Subtotal Servicios y Honorarios: Gs. ${liquidacion.totalVentaServicios.toLocaleString('es-PY')}`,
-        '',
-        'LIQUIDACIÓN TRIBUTARIA Y TOTAL GENERAL:',
         ...(!esAbogado
           ? [
-              `• Subtotal Honorarios Profesionales: Gs. ${liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}`,
+              'II. GASTOS ADMINISTRATIVOS:',
+              ...lineasGastos,
+              `Subtotal Gastos Administrativos: Gs. ${liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}`,
+              '',
+              'III. HONORARIOS:',
+              ...lineasHonorarios,
+              `Subtotal Bruto Honorarios: Gs. ${liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}`,
               ...(liquidacion.descuentoAplicado > 0
                 ? [
-                    `• Descuento aplicado sobre Honorarios${descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}: - Gs. ${liquidacion.descuentoAplicado.toLocaleString('es-PY')}`,
+                    `Descuento sobre Honorarios${descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}: - Gs. ${liquidacion.descuentoAplicado.toLocaleString('es-PY')}`,
                   ]
                 : []),
-              `• Honorarios Netos: Gs. ${liquidacion.honorariosNetos.toLocaleString('es-PY')}`,
-              `• Gastos, Materiales y Tasas (RUN / SIJ): Gs. ${liquidacion.subtotalGastosMaterialesTasas.toLocaleString('es-PY')}`,
+              `Subtotal Honorarios Netos: Gs. ${liquidacion.honorariosNetos.toLocaleString('es-PY')}`,
+              '',
             ]
-          : []),
+          : [
+              'II. SERVICIOS JURÍDICOS Y HONORARIOS PROFESIONALES:',
+              ...lineasHonorarios,
+              `Subtotal Honorarios y Servicios: Gs. ${liquidacion.totalVentaServicios.toLocaleString('es-PY')}`,
+              '',
+            ]),
+        'LIQUIDACIÓN TRIBUTARIA Y TOTAL GENERAL:',
+        `• 1. Tasas Judiciales (Exentas): Gs. ${liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}`,
+        ...(!esAbogado
+          ? [
+              `• 2. Gastos Administrativos: Gs. ${liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}`,
+              `• 3. Honorarios (Bruto): Gs. ${liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}`,
+              ...(liquidacion.descuentoAplicado > 0
+                ? [
+                    `• Descuento sobre Honorarios${descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}: - Gs. ${liquidacion.descuentoAplicado.toLocaleString('es-PY')}`,
+                  ]
+                : []),
+              `• 3. Honorarios Netos: Gs. ${liquidacion.honorariosNetos.toLocaleString('es-PY')}`,
+            ]
+          : [
+              `• 2. Honorarios y Servicios: Gs. ${liquidacion.totalVentaServicios.toLocaleString('es-PY')}`,
+            ]),
         `• Liquidación IVA 5%: Gs. ${liquidacion.iva5.toLocaleString('es-PY')}`,
         `• Liquidación IVA 10%: Gs. ${liquidacion.iva10.toLocaleString('es-PY')}`,
         `• Total IVA Liquidado: Gs. ${liquidacion.totalIvaLiquidado.toLocaleString('es-PY')}`,
         `• TOTAL GENERAL A PAGAR: Gs. ${liquidacion.totalGeneralOperacion.toLocaleString('es-PY')}`,
         '',
         'OBSERVACIONES Y VALIDEZ:',
-        observaciones || 'Validez de 30 días desde su emisión.',
+        observaciones || OBSERVACIONES_ESCRIBANIA_DEFAULT,
       ]
         .filter((line) => line !== undefined)
         .join('\n');
@@ -2367,8 +2816,9 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
   const handleImprimirPresupuestoDirecto = (formato: 'a4' | 'oficio' = formatoPapel) => {
     autoguardarClienteSilencioso();
     
-    const tasasActivas = tasas.filter(t => t.activo);
-    const serviciosActivos = servicios.filter(s => s.activo);
+    const tasasActivas = tasasJudicialesRender.filter((t) => t.activo);
+    const gastosActivos = gastosAdministrativosRender.filter((g) => g.activo);
+    const honorariosActivos = honorariosRender.filter((h) => h.activo);
 
     const pageSizeCss = formato === 'a4' ? '210mm 297mm' : '216mm 330mm';
     const numPresupuesto = encabezado.numeroComprobante || 'PRES-0001';
@@ -2614,7 +3064,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     </div>
 
     <div class="seccion-title">
-      <span>${esAbogado ? 'I. Tasas Judiciales, Aranceles de Registro e Impuestos (Reembolsos Oficiales)' : 'I. Tasas Judiciales, RUN, Registros e Impuestos (Reembolsos Oficiales)'}</span>
+      <span>${esAbogado ? 'I. Tasas Judiciales, Aranceles de Registro e Impuestos (Exentas de IVA)' : 'I. Tasas Judiciales (Exentas de IVA)'}</span>
       <span>Subtotal: Gs. ${liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}</span>
     </div>
     <table>
@@ -2634,87 +3084,138 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
           </tr>
         `).join('') : `
           <tr>
-            <td colspan="3" style="text-align: center; color: #94a3b8; font-style: italic; padding: 6px;">Sin tasas judiciales o aranceles RUN adicionales asignados a este presupuesto.</td>
+            <td colspan="3" style="text-align: center; color: #94a3b8; font-style: italic; padding: 6px;">Sin tasas judiciales asignadas a este presupuesto.</td>
           </tr>
         `}
         <tr class="subtotal-row">
-          <td colspan="2">TOTAL TASAS Y REEMBOLSOS OFICIALES (EXENTAS DE IVA)</td>
+          <td colspan="2">SUBTOTAL TASAS JUDICIALES (EXENTAS DE IVA)</td>
           <td class="text-right mono">Gs. ${liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}</td>
         </tr>
       </tbody>
     </table>
 
-    <div class="seccion-title">
-      <span>II. ${esAbogado ? 'SERVICIOS JURÍDICOS Y HONORARIOS PROFESIONALES' : 'Servicios Notariales, Honorarios, Materiales y Gestiones'}</span>
-      <span>Subtotal: Gs. ${liquidacion.totalVentaServicios.toLocaleString('es-PY')}</span>
-    </div>
-    <table>
-      <thead>
-        <tr>
-          <th style="width: 55%;">Descripción del Servicio / Honorario</th>
-          <th style="width: 10%; text-align: center;">Cant.</th>
-          <th style="width: 15%; text-align: right;">Precio Unit.</th>
-          <th style="width: 5%; text-align: center;">IVA</th>
-          <th style="width: 15%; text-align: right;">Subtotal (PYG)</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${serviciosActivos.length > 0 ? serviciosActivos.map(s => `
-          <tr>
-            <td>${s.descripcion}</td>
-            <td class="text-center mono">${s.cantidad}</td>
-            <td class="text-right mono">Gs. ${Number(s.precioUnitario).toLocaleString('es-PY')}</td>
-            <td class="text-center mono" style="font-size: 7.5pt;">${s.tipoIva === 'exenta' ? 'Ex.' : s.tipoIva + '%'}</td>
-            <td class="text-right mono font-bold">Gs. ${Number(s.total).toLocaleString('es-PY')}</td>
-          </tr>
-        `).join('') : `
-          <tr>
-            <td colspan="5" style="text-align: center; color: #94a3b8; font-style: italic; padding: 6px;">Sin honorarios de servicios cargados.</td>
-          </tr>
-        `}
-        ${esAbogado ? `
-          <tr class="subtotal-row">
-            <td colspan="4">TOTAL SERVICIOS Y HONORARIOS PROFESIONALES (NETO)</td>
-            <td class="text-right mono">Gs. ${liquidacion.totalVentaServicios.toLocaleString('es-PY')}</td>
-          </tr>
-        ` : ''}
-      </tbody>
-    </table>
-
     ${!esAbogado ? `
       <div class="seccion-title">
-        <span>3. HONORARIOS</span>
-        <span>Neto: Gs. ${liquidacion.honorariosNetos.toLocaleString('es-PY')}</span>
+        <span>II. Gastos Administrativos</span>
+        <span>Subtotal: Gs. ${liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}</span>
       </div>
       <table>
-        <tbody>
+        <thead>
           <tr>
-            <td style="width: 75%;">Subtotal Bruto de Honorarios Profesionales</td>
-            <td style="width: 25%;" class="text-right mono font-bold">Gs. ${liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}</td>
+            <th style="width: 55%;">Descripción del Gasto Administrativo</th>
+            <th style="width: 10%; text-align: center;">Cant.</th>
+            <th style="width: 15%; text-align: right;">Precio Unit.</th>
+            <th style="width: 5%; text-align: center;">IVA</th>
+            <th style="width: 15%; text-align: right;">Subtotal (PYG)</th>
           </tr>
+        </thead>
+        <tbody>
+          ${gastosActivos.length > 0 ? gastosActivos.map(g => `
+            <tr>
+              <td>${g.descripcion}</td>
+              <td class="text-center mono">${g.cantidad}</td>
+              <td class="text-right mono">Gs. ${Number(g.precioUnitario).toLocaleString('es-PY')}</td>
+              <td class="text-center mono" style="font-size: 7.5pt;">${g.tipoIva === 'exenta' ? 'Ex.' : g.tipoIva + '%'}</td>
+              <td class="text-right mono font-bold">Gs. ${Number(g.total).toLocaleString('es-PY')}</td>
+            </tr>
+          `).join('') : `
+            <tr>
+              <td colspan="5" style="text-align: center; color: #94a3b8; font-style: italic; padding: 6px;">Sin gastos administrativos cargados.</td>
+            </tr>
+          `}
+          <tr class="subtotal-row">
+            <td colspan="4">SUBTOTAL GASTOS ADMINISTRATIVOS${liquidacion.totalIvaGastos > 0 ? ` (IVA inc.: Gs. ${liquidacion.totalIvaGastos.toLocaleString('es-PY')})` : ''}</td>
+            <td class="text-right mono">Gs. ${liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="seccion-title">
+        <span>III. Honorarios</span>
+        <span>Subtotal Neto: Gs. ${liquidacion.honorariosNetos.toLocaleString('es-PY')}</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 55%;">Descripción del Honorario Profesional</th>
+            <th style="width: 10%; text-align: center;">Cant.</th>
+            <th style="width: 15%; text-align: right;">Precio Unit.</th>
+            <th style="width: 5%; text-align: center;">IVA</th>
+            <th style="width: 15%; text-align: right;">Subtotal (PYG)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${honorariosActivos.length > 0 ? honorariosActivos.map(h => `
+            <tr>
+              <td>${h.descripcion}</td>
+              <td class="text-center mono">${h.cantidad}</td>
+              <td class="text-right mono">Gs. ${Number(h.precioUnitario).toLocaleString('es-PY')}</td>
+              <td class="text-center mono" style="font-size: 7.5pt;">${h.tipoIva === 'exenta' ? 'Ex.' : h.tipoIva + '%'}</td>
+              <td class="text-right mono font-bold">Gs. ${Number(h.total).toLocaleString('es-PY')}</td>
+            </tr>
+          `).join('') : `
+            <tr>
+              <td colspan="5" style="text-align: center; color: #94a3b8; font-style: italic; padding: 6px;">Sin honorarios profesionales cargados.</td>
+            </tr>
+          `}
           ${liquidacion.descuentoAplicado > 0 ? `
             <tr>
-              <td style="color: #b45309; font-weight: 600;">Descuento sobre Honorarios Profesionales${descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}</td>
+              <td colspan="4">Subtotal Bruto de Honorarios Profesionales</td>
+              <td class="text-right mono font-bold">Gs. ${liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}</td>
+            </tr>
+            <tr>
+              <td colspan="4" style="color: #b45309; font-weight: 600;">Descuento sobre Honorarios Profesionales${descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}</td>
               <td class="text-right mono font-bold" style="color: #b45309;">- Gs. ${liquidacion.descuentoAplicado.toLocaleString('es-PY')}</td>
             </tr>
           ` : ''}
-          <tr>
-            <td style="font-weight: 700; color: #0f172a;">Honorarios Netos</td>
-            <td class="text-right mono font-bold" style="color: #0f172a;">Gs. ${liquidacion.honorariosNetos.toLocaleString('es-PY')}</td>
-          </tr>
           <tr class="subtotal-row">
-            <td>TOTAL SERVICIOS Y HONORARIOS PROFESIONALES (NETO)</td>
+            <td colspan="4">SUBTOTAL HONORARIOS${liquidacion.descuentoAplicado > 0 ? ' (NETO)' : ''}${liquidacion.totalIvaHonorarios > 0 ? ` (IVA inc.: Gs. ${liquidacion.totalIvaHonorarios.toLocaleString('es-PY')})` : ''}</td>
+            <td class="text-right mono">Gs. ${liquidacion.honorariosNetos.toLocaleString('es-PY')}</td>
+          </tr>
+        </tbody>
+      </table>
+    ` : `
+      <div class="seccion-title">
+        <span>II. SERVICIOS JURÍDICOS Y HONORARIOS PROFESIONALES</span>
+        <span>Subtotal: Gs. ${liquidacion.totalVentaServicios.toLocaleString('es-PY')}</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 55%;">Descripción del Servicio / Honorario</th>
+            <th style="width: 10%; text-align: center;">Cant.</th>
+            <th style="width: 15%; text-align: right;">Precio Unit.</th>
+            <th style="width: 5%; text-align: center;">IVA</th>
+            <th style="width: 15%; text-align: right;">Subtotal (PYG)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${honorariosActivos.length > 0 ? honorariosActivos.map(s => `
+            <tr>
+              <td>${s.descripcion}</td>
+              <td class="text-center mono">${s.cantidad}</td>
+              <td class="text-right mono">Gs. ${Number(s.precioUnitario).toLocaleString('es-PY')}</td>
+              <td class="text-center mono" style="font-size: 7.5pt;">${s.tipoIva === 'exenta' ? 'Ex.' : s.tipoIva + '%'}</td>
+              <td class="text-right mono font-bold">Gs. ${Number(s.total).toLocaleString('es-PY')}</td>
+            </tr>
+          `).join('') : `
+            <tr>
+              <td colspan="5" style="text-align: center; color: #94a3b8; font-style: italic; padding: 6px;">Sin honorarios de servicios cargados.</td>
+            </tr>
+          `}
+          <tr class="subtotal-row">
+            <td colspan="4">TOTAL SERVICIOS Y HONORARIOS PROFESIONALES</td>
             <td class="text-right mono">Gs. ${liquidacion.totalVentaServicios.toLocaleString('es-PY')}</td>
           </tr>
         </tbody>
       </table>
-    ` : ''}
+    `}
 
     <div class="liquidacion-box">
       <div class="liquidacion-iva">
         <strong style="text-transform: uppercase; color: #334155; font-size: 7.5pt;">Liquidación del Impuesto al Valor Agregado (IVA):</strong><br>
         <div style="margin-top: 3px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px;">
-          <span>Gravadas Exentas:</span><span class="mono text-right">Gs. ${liquidacion.subtotalServiciosExentas.toLocaleString('es-PY')}</span>
+          <span>Exentas (c/ Tasas):</span><span class="mono text-right">Gs. ${(liquidacion.subtotalTasasReembolso + liquidacion.subtotalServiciosExentas).toLocaleString('es-PY')}</span>
           <span>Gravadas 5%:</span><span class="mono text-right">Gs. ${liquidacion.subtotalServicios5.toLocaleString('es-PY')}</span>
           <span>Gravadas 10%:</span><span class="mono text-right">Gs. ${liquidacion.subtotalServicios10.toLocaleString('es-PY')}</span>
           <span>Liquidación IVA 5%:</span><span class="mono text-right">Gs. ${liquidacion.iva5.toLocaleString('es-PY')}</span>
@@ -2725,26 +3226,30 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
       <div class="liquidacion-totales">
         ${!esAbogado ? `
           <div style="font-size: 8pt; color: #475569; display: flex; justify-content: space-between;">
-            <span>Subtotal Honorarios:</span>
-            <span class="mono font-bold">Gs. ${liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}</span>
+            <span>1. Tasas Judiciales (Exentas):</span>
+            <span class="mono font-bold">Gs. ${liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}</span>
+          </div>
+          <div style="font-size: 8pt; color: #475569; display: flex; justify-content: space-between; margin-top: 2px;">
+            <span>2. Gastos Administrativos:</span>
+            <span class="mono font-bold">Gs. ${liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}</span>
           </div>
           ${liquidacion.descuentoAplicado > 0 ? `
+            <div style="font-size: 8pt; color: #475569; display: flex; justify-content: space-between; margin-top: 2px;">
+              <span>3. Honorarios (Bruto):</span>
+              <span class="mono font-bold">Gs. ${liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}</span>
+            </div>
             <div style="font-size: 8pt; color: #b45309; display: flex; justify-content: space-between; margin-top: 2px;">
-              <span>Descuento aplicado${descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}:</span>
+              <span>Descuento Honorarios${descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}:</span>
               <span class="mono font-bold">- Gs. ${liquidacion.descuentoAplicado.toLocaleString('es-PY')}</span>
             </div>
           ` : ''}
           <div style="font-size: 8pt; color: #0f172a; display: flex; justify-content: space-between; margin-top: 2px;">
-            <span style="font-weight: 700;">Honorarios Netos:</span>
+            <span style="font-weight: 700;">3. Honorarios${liquidacion.descuentoAplicado > 0 ? ' Netos' : ''}:</span>
             <span class="mono font-bold">Gs. ${liquidacion.honorariosNetos.toLocaleString('es-PY')}</span>
-          </div>
-          <div style="font-size: 8pt; color: #475569; display: flex; justify-content: space-between; margin-top: 2px;">
-            <span>Gastos, Materiales y Tasas (RUN / SIJ):</span>
-            <span class="mono font-bold">Gs. ${liquidacion.subtotalGastosMaterialesTasas.toLocaleString('es-PY')}</span>
           </div>
         ` : `
           <div style="font-size: 8pt; color: #475569; display: flex; justify-content: space-between;">
-            <span>Subtotal Tasas y Reembolsos:</span>
+            <span>Subtotal Tasas Judiciales:</span>
             <span class="mono font-bold">Gs. ${liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}</span>
           </div>
           <div style="font-size: 8pt; color: #475569; display: flex; justify-content: space-between; margin-top: 2px;">
@@ -2760,7 +3265,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
     </div>
 
     <div class="observaciones-box">
-      <strong>Observaciones Generales:</strong> ${observaciones}
+      <strong>Validez y Observaciones:</strong> ${observaciones || OBSERVACIONES_ESCRIBANIA_DEFAULT}
     </div>
 
     <div class="firmas-grid">
@@ -3126,7 +3631,9 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         }`}
       >
         <div className="flex items-center gap-1 flex-wrap">
-          {(['todo', 'tasas', 'servicios', 'resumen'] as const).map((tab) => (
+          {((!esAbogado
+            ? (['todo', 'tasas', 'gastos', 'honorarios', 'resumen'] as const)
+            : (['todo', 'tasas', 'honorarios', 'resumen'] as const))).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -3140,25 +3647,37 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
               }`}
             >
               {tab === 'todo' && 'Vista Completa'}
-              {tab === 'tasas' && `1. Tasas y Reembolsos (${tasas.filter((t) => t.activo).length})`}
-              {tab === 'servicios' && `2. Servicios y Honorarios (${servicios.filter((s) => s.activo).length})`}
-              {tab === 'resumen' && '3. Liquidación Final'}
+              {tab === 'tasas' && `1. Tasas Judiciales (${tasasActivasCount})`}
+              {tab === 'gastos' && `2. Gastos Administrativos (${gastosActivosCount})`}
+              {tab === 'honorarios' &&
+                (esAbogado
+                  ? `2. Servicios y Honorarios (${honorariosActivosCount})`
+                  : `3. Honorarios (${honorariosActivosCount})`)}
+              {tab === 'resumen' && (esAbogado ? '3. Liquidación Final' : '4. Liquidación Final')}
             </button>
           ))}
         </div>
 
         {/* Totales en vivo en tipografía tabular */}
-        <div className="flex items-center gap-4 text-xs tabular-nums">
+        <div className="flex items-center gap-3.5 text-xs tabular-nums flex-wrap">
           <div className={`hidden sm:block ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'}`}>
             Tasas:{' '}
             <strong className={`font-semibold ${modoFondoBlanco ? 'text-slate-800' : 'text-slate-200'}`}>
               Gs. {liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}
             </strong>
           </div>
+          {!esAbogado && (
+            <div className={`hidden md:block ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'}`}>
+              Gastos Admin.:{' '}
+              <strong className={`font-semibold ${modoFondoBlanco ? 'text-slate-800' : 'text-slate-200'}`}>
+                Gs. {liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}
+              </strong>
+            </div>
+          )}
           <div className={`hidden sm:block ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'}`}>
-            Servicios:{' '}
+            Honorarios:{' '}
             <strong className={`font-semibold ${modoFondoBlanco ? 'text-slate-800' : 'text-slate-200'}`}>
-              Gs. {liquidacion.totalVentaServicios.toLocaleString('es-PY')}
+              Gs. {(esAbogado ? liquidacion.totalVentaServicios : liquidacion.honorariosNetos).toLocaleString('es-PY')}
             </strong>
           </div>
           <div
@@ -3761,7 +4280,9 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
         {/* ================================================================= */}
         {/* SECCIÓN 2: REEMBOLSO DE IMPUESTOS Y TASAS                         */}
         {/* ================================================================= */}
-        {/* SECCIÓN 2: REEMBOLSO DE IMPUESTOS Y TASAS */}
+        {/* ================================================================= */}
+        {/* GRUPO 1: TASAS JUDICIALES (`tasas_judiciales`)                    */}
+        {/* ================================================================= */}
         <section
           className={`rounded-xl p-5 space-y-4 border shadow-xs transition-colors print:rounded-none print:border print:border-slate-300 print:shadow-none print:p-4 print:bg-white print:text-black ${
             pestañaActiva !== 'todo' && pestañaActiva !== 'tasas' ? 'hidden print:block' : 'block'
@@ -3788,12 +4309,12 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
               </div>
               <div>
                 <h2 className={`text-sm font-semibold tracking-tight ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
-                  1. Reembolso de Impuestos y Tasas Oficiales
+                  {esAbogado ? '1. Reembolso de Impuestos y Tasas Oficiales' : '1. Tasas Judiciales'}
                 </h2>
                 <p className={`text-xs ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'} print:hidden`}>
                   {esAbogado
                     ? 'Aranceles no computables / exentos pagados ante la CSJ, Registros Públicos y Municipios.'
-                    : 'Aranceles exentos ante el RUN (Ley 7424/2025), CSJ y Municipios.'}
+                    : 'Tasas judiciales y aranceles oficiales exentos de IVA ante el RUN (Ley 7424/2025), CSJ y Municipios.'}
                 </p>
               </div>
             </div>
@@ -3808,7 +4329,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
               }`}
             >
               <Plus className="w-3.5 h-3.5 text-slate-500" />
-              <span>Agregar Tasa</span>
+              <span>{esAbogado ? 'Agregar Tasa' : 'Agregar Tasa Judicial'}</span>
             </button>
           </div>
 
@@ -3827,11 +4348,11 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                   <th className="py-2.5 px-3 w-44">Categoría</th>
                   <th className="py-2.5 px-3 w-40">Nº Comprobante</th>
                   <th className="py-2.5 px-3 w-40 text-right">Monto (Gs.)</th>
-                  <th className="py-2.5 px-3 w-12 text-center print:hidden"></th>
+                  <th className="py-2.5 px-3 w-24 text-center print:hidden">Acciones</th>
                 </tr>
               </thead>
               <tbody className={`divide-y print:divide-slate-200 ${modoFondoBlanco ? 'divide-slate-100' : 'divide-slate-800/60'}`}>
-                {tasas.map((tasa) => (
+                {tasasJudicialesRender.map((tasa, idx) => (
                   <tr
                     key={tasa.id}
                     className={`transition-colors print:border-b print:border-slate-200 ${
@@ -3917,14 +4438,34 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                       />
                     </td>
                     <td className="py-2 px-3 text-center print:hidden">
-                      <button
-                        type="button"
-                        onClick={() => handleEliminarTasa(tasa.id)}
-                        className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors cursor-pointer"
-                        title="Eliminar tasa"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="inline-flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleReordenarTasa(tasa.id, 'up')}
+                          disabled={idx === 0}
+                          className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded transition-colors cursor-pointer disabled:cursor-default"
+                          title="Subir fila en Tasas Judiciales"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReordenarTasa(tasa.id, 'down')}
+                          disabled={idx === tasasJudicialesRender.length - 1}
+                          className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded transition-colors cursor-pointer disabled:cursor-default"
+                          title="Bajar fila en Tasas Judiciales"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleEliminarTasa(tasa.id)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors cursor-pointer"
+                          title="Eliminar tasa"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -3940,7 +4481,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
             }`}
           >
             <span>
-              Subtotal de Reembolsos Oficiales ({tasas.filter((t) => t.activo).length} ítems)
+              Subtotal Tasas Judiciales ({tasasActivasCount} ítems · Exentas de IVA)
             </span>
             <span className={`text-sm font-semibold tabular-nums print:text-black ${modoFondoBlanco ? 'text-slate-900' : 'text-white'}`}>
               Gs. {liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}
@@ -3948,10 +4489,249 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
           </div>
         </section>
 
-        {/* SECCIÓN 3: SERVICIOS Y HONORARIOS NOTARIALES */}
+        {/* ================================================================= */}
+        {/* GRUPO 2: GASTOS ADMINISTRATIVOS (`gastos_administrativos`)        */}
+        {/* ================================================================= */}
+        {!esAbogado && (
+          <section
+            className={`rounded-xl p-5 space-y-4 border shadow-xs transition-colors print:rounded-none print:border print:border-slate-300 print:shadow-none print:p-4 print:bg-white print:text-black ${
+              pestañaActiva !== 'todo' && pestañaActiva !== 'gastos' ? 'hidden print:block' : 'block'
+            } ${
+              modoFondoBlanco
+                ? 'bg-white border-slate-200 text-slate-900'
+                : 'bg-slate-900 border-slate-800 text-slate-100'
+            }`}
+          >
+            <div
+              className={`flex items-center justify-between border-b pb-3 flex-wrap gap-2 ${
+                modoFondoBlanco ? 'border-slate-200' : 'border-slate-800'
+              } print:border-slate-300`}
+            >
+              <div className="flex items-center gap-3">
+                <div
+                  className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 print:hidden ${
+                    modoFondoBlanco
+                      ? 'bg-slate-50 border-slate-200 text-slate-500'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  <FileText className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className={`text-sm font-semibold tracking-tight ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
+                    2. Gastos Administrativos
+                  </h2>
+                  <p className={`text-xs ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'} print:hidden`}>
+                    Gastos administrativos, diligenciamientos, gestoría, hojas notariales y materiales (IVA 10% / 5% / Exenta).
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAgregarGasto}
+                className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors border flex items-center gap-1.5 cursor-pointer print:hidden whitespace-nowrap ${
+                  modoFondoBlanco
+                    ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5 text-slate-500" />
+                <span>Agregar Gasto Administrativo</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto print:overflow-visible">
+              <table className="w-full text-xs text-left print:border-collapse print:text-black">
+                <thead>
+                  <tr
+                    className={`border-y text-[11px] font-medium print:border-slate-300 print:text-slate-800 ${
+                      modoFondoBlanco
+                        ? 'border-slate-200 text-slate-500 bg-slate-50/80'
+                        : 'border-slate-800 text-slate-400 bg-slate-950/50'
+                    }`}
+                  >
+                    <th className="py-2.5 px-3 w-12 text-center print:hidden">Activo</th>
+                    <th className="py-2.5 px-3">Descripción del Gasto / Diligencia</th>
+                    <th className="py-2.5 px-3 w-20 text-center">Cant.</th>
+                    <th className="py-2.5 px-3 w-36 text-right">Unitario (Gs.)</th>
+                    <th className="py-2.5 px-3 w-28 text-center">Tipo IVA</th>
+                    <th className="py-2.5 px-3 w-36 text-right">Total (Gs.)</th>
+                    <th className="py-2.5 px-3 w-24 text-center print:hidden">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className={`divide-y print:divide-slate-200 ${modoFondoBlanco ? 'divide-slate-100' : 'divide-slate-800/60'}`}>
+                  {gastosAdministrativosRender.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-5 text-center text-xs text-slate-400 italic">
+                        No hay gastos administrativos cargados en este presupuesto.
+                      </td>
+                    </tr>
+                  ) : (
+                    gastosAdministrativosRender.map((gasto, idx) => (
+                      <tr
+                        key={gasto.id}
+                        className={`transition-colors print:border-b print:border-slate-200 ${
+                          !gasto.activo ? 'print:hidden' : ''
+                        } ${
+                          gasto.activo
+                            ? modoFondoBlanco
+                              ? 'bg-white hover:bg-slate-50/70'
+                              : 'bg-slate-900/40 hover:bg-slate-900/80'
+                            : modoFondoBlanco
+                              ? 'opacity-60 hover:opacity-95 focus-within:opacity-100 bg-slate-50/50'
+                              : 'opacity-60 hover:opacity-95 focus-within:opacity-100 bg-slate-950/40'
+                        }`}
+                      >
+                        <td className="py-2 px-3 text-center print:hidden">
+                          <input
+                            type="checkbox"
+                            checked={gasto.activo}
+                            onChange={() => handleToggleGasto(gasto.id)}
+                            className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={gasto.descripcion}
+                            onChange={(e) => handleEditarGasto(gasto.id, 'descripcion', e.target.value)}
+                            disabled={!gasto.activo}
+                            className={`w-full h-8 bg-transparent border-b border-transparent focus:outline-none font-medium px-1 print:border-none print:p-0 print:text-black ${
+                              modoFondoBlanco ? 'text-slate-900 focus:border-slate-400' : 'text-white focus:border-slate-500'
+                            }`}
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <input
+                            type="number"
+                            min="1"
+                            value={gasto.cantidad}
+                            placeholder="0"
+                            onChange={(e) => handleEditarGasto(gasto.id, 'cantidad', Number(e.target.value) || 1)}
+                            disabled={!gasto.activo}
+                            className={`w-16 h-8 rounded-lg px-2 text-center font-semibold text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none transition-colors mx-auto print:border-none print:p-0 print:bg-transparent print:text-black print:shadow-none ${
+                              gasto.activo
+                                ? modoFondoBlanco
+                                  ? 'bg-white border border-slate-300 text-slate-950 placeholder:text-slate-400 shadow-2xs hover:border-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
+                                  : 'bg-slate-950 border border-slate-500 text-white placeholder:text-slate-500 hover:border-slate-400 focus:border-white focus:ring-2 focus:ring-white/15'
+                                : modoFondoBlanco
+                                  ? 'bg-white/70 border border-slate-200 text-slate-500 placeholder:text-slate-400'
+                                  : 'bg-slate-950/70 border border-slate-800 text-slate-400 placeholder:text-slate-600'
+                            }`}
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <input
+                            ref={(el) => {
+                              if (el) {
+                                gastoUnitarioInputRefs.current[gasto.id] = el;
+                              } else {
+                                delete gastoUnitarioInputRefs.current[gasto.id];
+                              }
+                            }}
+                            type="number"
+                            min="0"
+                            value={gasto.precioUnitario === 0 ? '' : gasto.precioUnitario}
+                            placeholder="0"
+                            onChange={(e) => handleEditarGasto(gasto.id, 'precioUnitario', Number(e.target.value) || 0)}
+                            className={`w-full h-8 rounded-lg px-2.5 text-right font-semibold text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none transition-colors print:border-none print:p-0 print:bg-transparent print:text-black print:shadow-none ${
+                              gasto.activo
+                                ? modoFondoBlanco
+                                  ? 'bg-white border border-slate-300 text-slate-950 placeholder:text-slate-400 shadow-2xs hover:border-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
+                                  : 'bg-slate-950 border border-slate-500 text-white placeholder:text-slate-500 hover:border-slate-400 focus:border-white focus:ring-2 focus:ring-white/15'
+                                : modoFondoBlanco
+                                  ? 'bg-white/90 border border-slate-300/80 text-slate-700 placeholder:text-slate-400 hover:border-slate-400 focus:bg-white focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
+                                  : 'bg-slate-950/80 border border-slate-700 text-slate-300 placeholder:text-slate-500 hover:border-slate-500 focus:bg-slate-950 focus:border-white focus:ring-2 focus:ring-white/15'
+                            }`}
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <select
+                            value={gasto.tipoIva}
+                            onChange={(e) => handleEditarGasto(gasto.id, 'tipoIva', e.target.value as TipoIvaNotarial)}
+                            disabled={!gasto.activo}
+                            className={`h-8 rounded-lg px-2 text-xs focus:outline-none print:border-none print:p-0 print:bg-transparent print:text-black print:appearance-none ${
+                              modoFondoBlanco
+                                ? 'bg-white border border-slate-200 text-slate-700 focus:border-slate-400'
+                                : 'bg-slate-950 border border-slate-700 text-slate-300 focus:border-slate-500'
+                            }`}
+                          >
+                            <option value="10">IVA 10%</option>
+                            <option value="5">IVA 5%</option>
+                            <option value="exenta">Exenta</option>
+                          </select>
+                        </td>
+                        <td className={`py-2 px-3 text-right font-semibold text-xs tabular-nums print:text-black ${modoFondoBlanco ? 'text-slate-900' : 'text-white'}`}>
+                          Gs. {Number(gasto.total).toLocaleString('es-PY')}
+                        </td>
+                        <td className="py-2 px-3 text-center print:hidden">
+                          <div className="inline-flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleReordenarGasto(gasto.id, 'up')}
+                              disabled={idx === 0}
+                              className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded transition-colors cursor-pointer disabled:cursor-default"
+                              title="Subir fila en Gastos Administrativos"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReordenarGasto(gasto.id, 'down')}
+                              disabled={idx === gastosAdministrativosRender.length - 1}
+                              className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded transition-colors cursor-pointer disabled:cursor-default"
+                              title="Bajar fila en Gastos Administrativos"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleEliminarGasto(gasto.id)}
+                              className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors cursor-pointer"
+                              title="Eliminar gasto administrativo"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div
+              className={`px-3.5 py-2.5 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-medium border print:border print:border-slate-300 print:bg-slate-50 print:text-black ${
+                modoFondoBlanco
+                  ? 'bg-slate-50/80 border-slate-200 text-slate-600'
+                  : 'bg-slate-950 border-slate-800 text-slate-400'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>Subtotal Gastos Administrativos ({gastosActivosCount} activos)</span>
+                {liquidacion.totalIvaGastos > 0 && (
+                  <span className="text-[11px] tabular-nums opacity-85">
+                    · IVA inc.: Gs. {liquidacion.totalIvaGastos.toLocaleString('es-PY')}
+                    {liquidacion.iva10Gastos > 0 ? ` (10%: ${liquidacion.iva10Gastos.toLocaleString('es-PY')})` : ''}
+                    {liquidacion.iva5Gastos > 0 ? ` (5%: ${liquidacion.iva5Gastos.toLocaleString('es-PY')})` : ''}
+                  </span>
+                )}
+              </div>
+              <span className={`text-sm font-semibold tabular-nums print:text-black ${modoFondoBlanco ? 'text-slate-900' : 'text-white'}`}>
+                Gs. {liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}
+              </span>
+            </div>
+          </section>
+        )}
+
+        {/* ================================================================= */}
+        {/* GRUPO 3: HONORARIOS (`honorarios`) — INDEPENDIENTE Y EXCLUSIVO    */}
+        {/* ================================================================= */}
         <section
           className={`rounded-xl p-5 space-y-4 border shadow-xs transition-colors print:rounded-none print:border print:border-slate-300 print:shadow-none print:p-4 print:bg-white print:text-black ${
-            pestañaActiva !== 'todo' && pestañaActiva !== 'servicios' ? 'hidden print:block' : 'block'
+            pestañaActiva !== 'todo' && pestañaActiva !== 'honorarios' ? 'hidden print:block' : 'block'
           } ${
             modoFondoBlanco
               ? 'bg-white border-slate-200 text-slate-900'
@@ -3975,19 +4755,19 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
               </div>
               <div>
                 <h2 className={`text-sm font-semibold tracking-tight ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
-                  {esAbogado ? '2. Servicios Jurídicos y Honorarios Profesionales' : '2. Ventas y Servicios Notariales (Honorarios y Gestiones)'}
+                  {esAbogado ? '2. Servicios Jurídicos y Honorarios Profesionales' : '3. Honorarios'}
                 </h2>
                 <p className={`text-xs ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'} print:hidden`}>
                   {esAbogado
                     ? 'Honorarios profesionales, patrocinio procesal y gestiones gravadas por IVA (10% / 5% / Exenta).'
-                    : 'Honorarios arancelarios, gastos administrativos y materiales gravados por IVA (10% / 5% / Exenta).'}
+                    : 'Honorarios profesionales notariales según Ley 879/81 y certificaciones (IVA 10% / 5% / Exenta).'}
                 </p>
               </div>
             </div>
 
             <button
               type="button"
-              onClick={handleAgregarServicio}
+              onClick={() => handleAgregarHonorario()}
               className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors border flex items-center gap-1.5 cursor-pointer print:hidden whitespace-nowrap ${
                 modoFondoBlanco
                   ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -3995,7 +4775,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
               }`}
             >
               <Plus className="w-3.5 h-3.5 text-slate-500" />
-              <span>Agregar Servicio</span>
+              <span>{esAbogado ? 'Agregar Servicio / Honorario' : 'Agregar Honorario'}</span>
             </button>
           </div>
 
@@ -4010,27 +4790,44 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                   }`}
                 >
                   <th className="py-2.5 px-3 w-12 text-center print:hidden">Activo</th>
-                  <th className="py-2.5 px-3">Descripción del Concepto / Diligencia</th>
-                  {!esAbogado && (
-                    <th className="py-2.5 px-2.5 w-32 text-center print:hidden">Clasificación</th>
-                  )}
+                  <th className="py-2.5 px-3">
+                    {esAbogado ? 'Descripción del Concepto / Servicio' : 'Descripción del Honorario Profesional'}
+                  </th>
                   <th className="py-2.5 px-3 w-20 text-center">Cant.</th>
                   <th className="py-2.5 px-3 w-36 text-right">Unitario (Gs.)</th>
                   <th className="py-2.5 px-3 w-28 text-center">Tipo IVA</th>
                   <th className="py-2.5 px-3 w-36 text-right">Total (Gs.)</th>
-                  <th className="py-2.5 px-3 w-12 text-center print:hidden"></th>
+                  <th className="py-2.5 px-3 w-24 text-center print:hidden">Acciones</th>
                 </tr>
               </thead>
               <tbody className={`divide-y print:divide-slate-200 ${modoFondoBlanco ? 'divide-slate-100' : 'divide-slate-800/60'}`}>
-                {servicios.map((srv) => {
-                  const esHonorarioActual = esItemHonorarioProfesional(srv);
-                  return (
+                {honorariosRender.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-5 text-center text-xs text-slate-400">
+                      <div className="flex flex-col items-center gap-2">
+                        <span className="italic">No hay honorarios cargados en este presupuesto.</span>
+                        <button
+                          type="button"
+                          onClick={() => handleAgregarHonorario()}
+                          className={`h-7 px-3 rounded-md text-[11px] font-medium border transition-colors cursor-pointer print:hidden ${
+                            modoFondoBlanco
+                              ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                              : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                          }`}
+                        >
+                          + Agregar Honorario
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  honorariosRender.map((hon, idx) => (
                     <tr
-                      key={srv.id}
+                      key={hon.id}
                       className={`transition-colors print:border-b print:border-slate-200 ${
-                        !srv.activo ? 'print:hidden' : ''
+                        !hon.activo ? 'print:hidden' : ''
                       } ${
-                        srv.activo
+                        hon.activo
                           ? modoFondoBlanco
                             ? 'bg-white hover:bg-slate-50/70'
                             : 'bg-slate-900/40 hover:bg-slate-900/80'
@@ -4042,56 +4839,32 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                       <td className="py-2 px-3 text-center print:hidden">
                         <input
                           type="checkbox"
-                          checked={srv.activo}
-                          onChange={() => handleToggleServicio(srv.id)}
+                          checked={hon.activo}
+                          onChange={() => handleToggleHonorario(hon.id)}
                           className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
                         />
                       </td>
                       <td className="py-2 px-3">
                         <input
                           type="text"
-                          value={srv.descripcion}
-                          onChange={(e) => handleEditarServicio(srv.id, 'descripcion', e.target.value)}
-                          disabled={!srv.activo}
+                          value={hon.descripcion}
+                          onChange={(e) => handleEditarHonorario(hon.id, 'descripcion', e.target.value)}
+                          disabled={!hon.activo}
                           className={`w-full h-8 bg-transparent border-b border-transparent focus:outline-none font-medium px-1 print:border-none print:p-0 print:text-black ${
                             modoFondoBlanco ? 'text-slate-900 focus:border-slate-400' : 'text-white focus:border-slate-500'
                           }`}
                         />
                       </td>
-                      {!esAbogado && (
-                        <td className="py-2 px-2.5 text-center print:hidden">
-                          <select
-                            value={esHonorarioActual ? 'honorario' : 'gasto'}
-                            onChange={(e) =>
-                              handleEditarServicio(srv.id, 'categoriaServicio', e.target.value as CategoriaServicioNotarial)
-                            }
-                            disabled={!srv.activo}
-                            title="Define si aplica el descuento sobre Honorarios Profesionales"
-                            className={`h-8 rounded-lg px-2 text-xs focus:outline-none cursor-pointer ${
-                              esHonorarioActual
-                                ? modoFondoBlanco
-                                  ? 'bg-slate-100 border border-slate-300 text-slate-900 font-medium'
-                                  : 'bg-slate-800 border border-slate-600 text-white font-medium'
-                                : modoFondoBlanco
-                                  ? 'bg-white border border-slate-200 text-slate-600'
-                                  : 'bg-slate-950 border border-slate-700 text-slate-300'
-                            }`}
-                          >
-                            <option value="honorario">Honorario</option>
-                            <option value="gasto">Gasto / Mat.</option>
-                          </select>
-                        </td>
-                      )}
                       <td className="py-2 px-3 text-center">
                         <input
                           type="number"
                           min="1"
-                          value={srv.cantidad}
+                          value={hon.cantidad}
                           placeholder="0"
-                          onChange={(e) => handleEditarServicio(srv.id, 'cantidad', Number(e.target.value) || 1)}
-                          disabled={!srv.activo}
+                          onChange={(e) => handleEditarHonorario(hon.id, 'cantidad', Number(e.target.value) || 1)}
+                          disabled={!hon.activo}
                           className={`w-16 h-8 rounded-lg px-2 text-center font-semibold text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none transition-colors mx-auto print:border-none print:p-0 print:bg-transparent print:text-black print:shadow-none ${
-                            srv.activo
+                            hon.activo
                               ? modoFondoBlanco
                                 ? 'bg-white border border-slate-300 text-slate-950 placeholder:text-slate-400 shadow-2xs hover:border-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
                                 : 'bg-slate-950 border border-slate-500 text-white placeholder:text-slate-500 hover:border-slate-400 focus:border-white focus:ring-2 focus:ring-white/15'
@@ -4105,18 +4878,18 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                         <input
                           ref={(el) => {
                             if (el) {
-                              servicioUnitarioInputRefs.current[srv.id] = el;
+                              honorarioUnitarioInputRefs.current[hon.id] = el;
                             } else {
-                              delete servicioUnitarioInputRefs.current[srv.id];
+                              delete honorarioUnitarioInputRefs.current[hon.id];
                             }
                           }}
                           type="number"
                           min="0"
-                          value={srv.precioUnitario === 0 ? '' : srv.precioUnitario}
+                          value={hon.precioUnitario === 0 ? '' : hon.precioUnitario}
                           placeholder="0"
-                          onChange={(e) => handleEditarServicio(srv.id, 'precioUnitario', Number(e.target.value) || 0)}
+                          onChange={(e) => handleEditarHonorario(hon.id, 'precioUnitario', Number(e.target.value) || 0)}
                           className={`w-full h-8 rounded-lg px-2.5 text-right font-semibold text-xs tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none transition-colors print:border-none print:p-0 print:bg-transparent print:text-black print:shadow-none ${
-                            srv.activo
+                            hon.activo
                               ? modoFondoBlanco
                                 ? 'bg-white border border-slate-300 text-slate-950 placeholder:text-slate-400 shadow-2xs hover:border-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10'
                                 : 'bg-slate-950 border border-slate-500 text-white placeholder:text-slate-500 hover:border-slate-400 focus:border-white focus:ring-2 focus:ring-white/15'
@@ -4128,9 +4901,9 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                       </td>
                       <td className="py-2 px-3 text-center">
                         <select
-                          value={srv.tipoIva}
-                          onChange={(e) => handleEditarServicio(srv.id, 'tipoIva', e.target.value as TipoIvaNotarial)}
-                          disabled={!srv.activo}
+                          value={hon.tipoIva}
+                          onChange={(e) => handleEditarHonorario(hon.id, 'tipoIva', e.target.value as TipoIvaNotarial)}
+                          disabled={!hon.activo}
                           className={`h-8 rounded-lg px-2 text-xs focus:outline-none print:border-none print:p-0 print:bg-transparent print:text-black print:appearance-none ${
                             modoFondoBlanco
                               ? 'bg-white border border-slate-200 text-slate-700 focus:border-slate-400'
@@ -4143,26 +4916,46 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                         </select>
                       </td>
                       <td className={`py-2 px-3 text-right font-semibold text-xs tabular-nums print:text-black ${modoFondoBlanco ? 'text-slate-900' : 'text-white'}`}>
-                        Gs. {Number(srv.total).toLocaleString('es-PY')}
+                        Gs. {Number(hon.total).toLocaleString('es-PY')}
                       </td>
                       <td className="py-2 px-3 text-center print:hidden">
-                        <button
-                          type="button"
-                          onClick={() => handleEliminarServicio(srv.id)}
-                          className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors cursor-pointer"
-                          title="Eliminar servicio"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleReordenarHonorario(hon.id, 'up')}
+                            disabled={idx === 0}
+                            className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded transition-colors cursor-pointer disabled:cursor-default"
+                            title="Subir fila en Honorarios"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleReordenarHonorario(hon.id, 'down')}
+                            disabled={idx === honorariosRender.length - 1}
+                            className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded transition-colors cursor-pointer disabled:cursor-default"
+                            title="Bajar fila en Honorarios"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEliminarHonorario(hon.id)}
+                            className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors cursor-pointer"
+                            title="Eliminar honorario"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
-                  );
-                })}
+                  ))
+                )}
               </tbody>
             </table>
           </div>
 
-          {/* Bloque 3. Honorarios (Exclusivo Escribanía, ubicado antes del cierre/subtotal de la sección) */}
+          {/* Descuento y Cierre de Honorarios Profesionales (Exclusivo Escribanía) */}
           {!esAbogado && (
             <div
               className={`rounded-lg border overflow-hidden transition-colors print:rounded-none print:border-slate-300 print:bg-white print:text-black ${
@@ -4171,32 +4964,12 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                   : 'bg-slate-950/60 border-slate-800 text-slate-200'
               }`}
             >
-              <div
-                className={`px-4 py-2.5 border-b flex items-center justify-between gap-2 print:border-slate-300 print:bg-slate-50 ${
-                  modoFondoBlanco
-                    ? 'bg-slate-100/80 border-slate-200'
-                    : 'bg-slate-900/90 border-slate-800'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <h3 className={`text-xs font-semibold tracking-tight ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
-                    3. Honorarios
-                  </h3>
-                  <span className={`text-[11px] tabular-nums print:text-slate-600 ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'}`}>
-                    ({honorariosActivosCount} ítems activos)
-                  </span>
-                </div>
-                <span className={`text-xs font-semibold tabular-nums print:text-black ${modoFondoBlanco ? 'text-slate-900' : 'text-white'}`}>
-                  Neto: Gs. {liquidacion.honorariosNetos.toLocaleString('es-PY')}
-                </span>
-              </div>
-
               <div className={`divide-y print:divide-slate-200 ${modoFondoBlanco ? 'divide-slate-200/80' : 'divide-slate-800/80'}`}>
                 {/* Subtotal bruto de honorarios */}
                 <div className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs flex-wrap">
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <span className={modoFondoBlanco ? 'text-slate-600 font-medium' : 'text-slate-300 font-medium'}>
-                      Subtotal Bruto de Honorarios Profesionales
+                      Subtotal Bruto de Honorarios Profesionales ({honorariosActivosCount} activos)
                     </span>
                     {honorariosActivosCount === 0 && (
                       <button
@@ -4229,7 +5002,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                       )}
                     </div>
                     <p className={`text-[11px] mt-0.5 ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'}`}>
-                      Se aplica únicamente sobre ítems clasificados como Honorario (no descuenta tasas RUN, gastos ni materiales).
+                      Se aplica únicamente sobre el grupo 3. Honorarios (no descuenta Tasas Judiciales ni Gastos Administrativos).
                     </p>
                   </div>
 
@@ -4314,40 +5087,43 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                     </span>
                   </div>
                 )}
-
-                {/* Honorario neto resultante */}
-                <div
-                  className={`px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-semibold print:bg-white ${
-                    modoFondoBlanco ? 'bg-white/80 text-slate-900' : 'bg-slate-900/50 text-white'
-                  }`}
-                >
-                  <span>Honorarios Netos</span>
-                  <span className="text-sm font-semibold tabular-nums print:text-black">
-                    Gs. {liquidacion.honorariosNetos.toLocaleString('es-PY')}
-                  </span>
-                </div>
               </div>
             </div>
           )}
 
           <div
-            className={`px-3.5 py-2.5 rounded-lg flex items-center justify-between text-xs font-medium border print:border print:border-slate-300 print:bg-slate-50 print:text-black ${
+            className={`px-3.5 py-2.5 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-medium border print:border print:border-slate-300 print:bg-slate-50 print:text-black ${
               modoFondoBlanco
                 ? 'bg-slate-50/80 border-slate-200 text-slate-600'
                 : 'bg-slate-950 border-slate-800 text-slate-400'
             }`}
           >
-            <span>
-              Subtotal Ventas / Honorarios ({servicios.filter((s) => s.activo).length} activos)
-            </span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                {esAbogado
+                  ? `Subtotal Servicios / Honorarios (${honorariosActivosCount} activos)`
+                  : `Subtotal Honorarios${liquidacion.descuentoAplicado > 0 ? ' Netos' : ''} (${honorariosActivosCount} activos)`}
+              </span>
+              {liquidacion.totalIvaHonorarios > 0 && (
+                <span className="text-[11px] tabular-nums opacity-85">
+                  · IVA inc.: Gs. {liquidacion.totalIvaHonorarios.toLocaleString('es-PY')}
+                  {liquidacion.iva10Honorarios > 0 ? ` (10%: ${liquidacion.iva10Honorarios.toLocaleString('es-PY')})` : ''}
+                  {liquidacion.iva5Honorarios > 0 ? ` (5%: ${liquidacion.iva5Honorarios.toLocaleString('es-PY')})` : ''}
+                </span>
+              )}
+            </div>
             <span className={`text-sm font-semibold tabular-nums print:text-black ${modoFondoBlanco ? 'text-slate-900' : 'text-white'}`}>
-              Gs. {liquidacion.totalVentaServicios.toLocaleString('es-PY')}
+              Gs. {(esAbogado ? liquidacion.totalVentaServicios : liquidacion.honorariosNetos).toLocaleString('es-PY')}
             </span>
           </div>
         </section>
 
         {/* SECCIÓN 4: OBSERVACIONES Y LIQUIDACIÓN TRIBUTARIA RESUMEN */}
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-5 print:grid-cols-3 print:gap-4">
+        <section
+          className={`grid grid-cols-1 lg:grid-cols-3 gap-5 print:grid-cols-3 print:gap-4 ${
+            pestañaActiva !== 'todo' && pestañaActiva !== 'resumen' ? 'hidden print:grid' : 'grid'
+          }`}
+        >
           {/* Columna Izquierda: Observaciones y Validez */}
           <div
             className={`lg:col-span-2 rounded-xl p-5 space-y-3 border shadow-xs transition-colors print:col-span-2 print:rounded-none print:border print:border-slate-300 print:shadow-none print:p-4 print:bg-white print:text-black ${
@@ -4356,10 +5132,21 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                 : 'bg-slate-900 border-slate-800 text-slate-100'
             }`}
           >
-            <h3 className={`text-sm font-semibold flex items-center gap-2 ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
-              <AlertCircle className="w-4 h-4 text-slate-400 print:hidden" />
-              <span>Condiciones Generales y Cláusulas del Presupuesto</span>
-            </h3>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className={`text-sm font-semibold flex items-center gap-2 ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
+                <AlertCircle className="w-4 h-4 text-slate-400 print:hidden" />
+                <span>Condiciones Generales, Validez y Observaciones</span>
+              </h3>
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-md border ${
+                  modoFondoBlanco
+                    ? 'bg-slate-50 border-slate-200 text-slate-700'
+                    : 'bg-slate-800 border-slate-700 text-slate-200'
+                } print:border-slate-300 print:text-black`}
+              >
+                Validez: 30 días
+              </span>
+            </div>
             <textarea
               rows={4}
               value={observaciones}
@@ -4369,14 +5156,14 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                   ? 'bg-white border border-slate-200 text-slate-700 focus:border-slate-400'
                   : 'bg-slate-950 border border-slate-700 text-slate-300 focus:border-slate-500'
               }`}
-              placeholder="Indique las condiciones de pago, cuentas bancarias para transferencias (SIPAP) y advertencias arancelarias..."
+              placeholder="Validez de 30 días. Los importes están sujetos a variación según Dólar, Jornal Mínimo y Avalúo Fiscal..."
             />
-            <p className="text-[11px] text-slate-400 print:hidden">
-              * Este texto se incluirá al pie del comprobante impreso entregado al cliente.
+            <p className={`text-[11px] print:hidden ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'}`}>
+              * Incluye leyenda de validez (30 días) y cláusula de variación por cotización del Dólar, Jornal Mínimo y Avalúo Fiscal en la vista previa, impresión y PDF.
             </p>
           </div>
 
-          {/* Columna Derecha: Tarjeta de Liquidación de Totales */}
+          {/* Columna Derecha: Tarjeta de Liquidación de Totales (Suma de los 3 grupos) */}
           <div
             className={`rounded-xl p-5 flex flex-col justify-between space-y-4 border shadow-xs transition-colors print:col-span-1 print:rounded-none print:border print:border-slate-400 print:shadow-none print:p-4 print:bg-white print:text-black ${
               modoFondoBlanco
@@ -4403,48 +5190,56 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                 {!esAbogado ? (
                   <>
                     <div className={`flex justify-between ${modoFondoBlanco ? 'text-slate-600' : 'text-slate-300'} print:text-black`}>
-                      <span>Subtotal Honorarios:</span>
-                      <span className={`font-medium tabular-nums ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
-                        Gs. {liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}
-                      </span>
-                    </div>
-
-                    {liquidacion.descuentoAplicado > 0 && (
-                      <div className={`flex justify-between ${modoFondoBlanco ? 'text-slate-700' : 'text-slate-300'} print:text-black`}>
-                        <span>
-                          Descuento aplicado{descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}:
-                        </span>
-                        <span className="font-medium tabular-nums">
-                          - Gs. {liquidacion.descuentoAplicado.toLocaleString('es-PY')}
-                        </span>
-                      </div>
-                    )}
-
-                    <div className={`flex justify-between font-semibold ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
-                      <span>Honorarios Netos:</span>
-                      <span className="tabular-nums">
-                        Gs. {liquidacion.honorariosNetos.toLocaleString('es-PY')}
-                      </span>
-                    </div>
-
-                    <div className={`flex justify-between ${modoFondoBlanco ? 'text-slate-600' : 'text-slate-300'} print:text-black`}>
-                      <span>Gastos, Materiales y Tasas (RUN / SIJ):</span>
-                      <span className={`font-medium tabular-nums ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
-                        Gs. {liquidacion.subtotalGastosMaterialesTasas.toLocaleString('es-PY')}
-                      </span>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className={`flex justify-between ${modoFondoBlanco ? 'text-slate-600' : 'text-slate-300'} print:text-black`}>
-                      <span>Reembolso Tasas (Exentas):</span>
+                      <span>1. Tasas Judiciales (Exentas):</span>
                       <span className={`font-medium tabular-nums ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
                         Gs. {liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}
                       </span>
                     </div>
 
                     <div className={`flex justify-between ${modoFondoBlanco ? 'text-slate-600' : 'text-slate-300'} print:text-black`}>
-                      <span>Honorarios Gravados:</span>
+                      <span>2. Gastos Administrativos:</span>
+                      <span className={`font-medium tabular-nums ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
+                        Gs. {liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}
+                      </span>
+                    </div>
+
+                    {liquidacion.descuentoAplicado > 0 && (
+                      <>
+                        <div className={`flex justify-between ${modoFondoBlanco ? 'text-slate-600' : 'text-slate-300'} print:text-black`}>
+                          <span>3. Honorarios (Bruto):</span>
+                          <span className={`font-medium tabular-nums ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
+                            Gs. {liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}
+                          </span>
+                        </div>
+                        <div className={`flex justify-between ${modoFondoBlanco ? 'text-amber-700' : 'text-amber-400'} print:text-black`}>
+                          <span>
+                            Descuento Honorarios{descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}:
+                          </span>
+                          <span className="font-medium tabular-nums">
+                            - Gs. {liquidacion.descuentoAplicado.toLocaleString('es-PY')}
+                          </span>
+                        </div>
+                      </>
+                    )}
+
+                    <div className={`flex justify-between font-semibold ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
+                      <span>3. Honorarios{liquidacion.descuentoAplicado > 0 ? ' Netos' : ''}:</span>
+                      <span className="tabular-nums">
+                        Gs. {liquidacion.honorariosNetos.toLocaleString('es-PY')}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className={`flex justify-between ${modoFondoBlanco ? 'text-slate-600' : 'text-slate-300'} print:text-black`}>
+                      <span>1. Tasas Judiciales (Exentas):</span>
+                      <span className={`font-medium tabular-nums ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
+                        Gs. {liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}
+                      </span>
+                    </div>
+
+                    <div className={`flex justify-between ${modoFondoBlanco ? 'text-slate-600' : 'text-slate-300'} print:text-black`}>
+                      <span>2. Honorarios y Servicios:</span>
                       <span className={`font-medium tabular-nums ${modoFondoBlanco ? 'text-slate-900' : 'text-white'} print:text-black`}>
                         Gs. {liquidacion.totalVentaServicios.toLocaleString('es-PY')}
                       </span>
@@ -4453,24 +5248,33 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                 )}
 
                 <div
-                  className={`flex justify-between text-[11px] pt-2 border-t ${
+                  className={`pt-2 border-t space-y-1 text-[11px] ${
                     modoFondoBlanco ? 'text-slate-500 border-slate-100' : 'text-slate-400 border-slate-800/80'
                   } print:border-slate-200 print:text-black`}
                 >
-                  <span>Liquidación IVA 10%:</span>
-                  <span className={`tabular-nums font-medium ${modoFondoBlanco ? 'text-slate-700' : 'text-slate-300'} print:text-black`}>
-                    Gs. {liquidacion.iva10.toLocaleString('es-PY')}
-                  </span>
-                </div>
-
-                {liquidacion.iva5 > 0 && (
-                  <div className={`flex justify-between text-[11px] ${modoFondoBlanco ? 'text-slate-500' : 'text-slate-400'} print:text-black`}>
-                    <span>Liquidación IVA 5%:</span>
+                  <div className="flex justify-between">
+                    <span>Liquidación IVA 10%:</span>
                     <span className={`tabular-nums font-medium ${modoFondoBlanco ? 'text-slate-700' : 'text-slate-300'} print:text-black`}>
-                      Gs. {liquidacion.iva5.toLocaleString('es-PY')}
+                      Gs. {liquidacion.iva10.toLocaleString('es-PY')}
                     </span>
                   </div>
-                )}
+
+                  {liquidacion.iva5 > 0 && (
+                    <div className="flex justify-between">
+                      <span>Liquidación IVA 5%:</span>
+                      <span className={`tabular-nums font-medium ${modoFondoBlanco ? 'text-slate-700' : 'text-slate-300'} print:text-black`}>
+                        Gs. {liquidacion.iva5.toLocaleString('es-PY')}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className={`flex justify-between font-semibold ${modoFondoBlanco ? 'text-slate-800' : 'text-slate-200'} print:text-black`}>
+                    <span>Total IVA Incluido / Liquidado:</span>
+                    <span className="tabular-nums">
+                      Gs. {liquidacion.totalIvaLiquidado.toLocaleString('es-PY')}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -5056,6 +5860,9 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                     <span className="text-[10px] text-slate-600 block">
                       Condición: {encabezado.condicionVenta || 'Contado'}
                     </span>
+                    <span className="text-[10px] text-slate-600 block font-semibold">
+                      Validez: 30 días
+                    </span>
                   </div>
                 </div>
 
@@ -5087,10 +5894,10 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                   </div>
                 </div>
 
-                {/* TABLA 1: TASAS Y REEMBOLSOS */}
+                {/* TABLA 1: TASAS JUDICIALES (`tasas_judiciales`) */}
                 <div className="mb-3">
                   <div style={{ backgroundColor: "#f1f5f9", borderColor: "#cbd5e1" }} className="px-3 py-1.5 rounded-lg flex justify-between items-center text-xs font-black uppercase text-slate-900 tracking-wide mb-1 border">
-                    <span>{esAbogado ? 'I. Tasas Judiciales, Registros e Impuestos (Reembolsos Oficiales)' : 'I. Tasas Judiciales, RUN, Registros e Impuestos (Reembolsos Oficiales)'}</span>
+                    <span>{esAbogado ? 'I. Tasas Judiciales, Registros e Impuestos (Exentas de IVA)' : 'I. Tasas Judiciales (Exentas de IVA)'}</span>
                     <span className="font-mono text-emerald-800">Subtotal: Gs. {liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}</span>
                   </div>
                   <table className="w-full text-xs border-collapse">
@@ -5102,14 +5909,16 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                       </tr>
                     </thead>
                     <tbody>
-                      {tasas.filter(t => t.activo).length > 0 ? (
-                        tasas.filter(t => t.activo).map(t => (
-                          <tr key={t.id} className="border-b border-slate-100">
-                            <td className="py-1 px-2 text-slate-800">{t.descripcion}</td>
-                            <td className="py-1 px-2 text-center text-slate-500 font-mono text-[10px]">{t.numeroComprobantePago || '-'}</td>
-                            <td className="py-1 px-2 text-right font-mono font-bold text-slate-900">Gs. {Number(t.monto).toLocaleString('es-PY')}</td>
-                          </tr>
-                        ))
+                      {tasasJudicialesRender.filter((t) => t.activo).length > 0 ? (
+                        tasasJudicialesRender
+                          .filter((t) => t.activo)
+                          .map((t) => (
+                            <tr key={t.id} className="border-b border-slate-100">
+                              <td className="py-1 px-2 text-slate-800">{t.descripcion}</td>
+                              <td className="py-1 px-2 text-center text-slate-500 font-mono text-[10px]">{t.numeroComprobantePago || '-'}</td>
+                              <td className="py-1 px-2 text-right font-mono font-bold text-slate-900">Gs. {Number(t.monto).toLocaleString('es-PY')}</td>
+                            </tr>
+                          ))
                       ) : (
                         <tr>
                           <td colSpan={3} className="py-2 text-center text-slate-400 italic text-[11px]">Sin tasas judiciales cargadas en este presupuesto.</td>
@@ -5119,16 +5928,61 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                   </table>
                 </div>
 
-                {/* TABLA 2: SERVICIOS Y HONORARIOS */}
+                {/* TABLA 2: GASTOS ADMINISTRATIVOS (`gastos_administrativos`) */}
+                {!esAbogado && (
+                  <div className="mb-3">
+                    <div style={{ backgroundColor: "#f1f5f9", borderColor: "#cbd5e1" }} className="px-3 py-1.5 rounded-lg flex justify-between items-center text-xs font-black uppercase text-slate-900 tracking-wide mb-1 border">
+                      <span>II. Gastos Administrativos</span>
+                      <span className="font-mono text-slate-900">Subtotal: Gs. {liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}</span>
+                    </div>
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-300 text-[10px] text-slate-500 font-bold uppercase">
+                          <th className="py-1 px-2 text-left">Descripción del Gasto</th>
+                          <th className="py-1 px-2 text-center w-16">Cant.</th>
+                          <th className="py-1 px-2 text-right w-24">Precio Unit.</th>
+                          <th className="py-1 px-2 text-center w-14">IVA</th>
+                          <th className="py-1 px-2 text-right w-28">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {gastosAdministrativosRender.filter((g) => g.activo).length > 0 ? (
+                          gastosAdministrativosRender
+                            .filter((g) => g.activo)
+                            .map((g) => (
+                              <tr key={g.id} className="border-b border-slate-100">
+                                <td className="py-1 px-2 text-slate-800">{g.descripcion}</td>
+                                <td className="py-1 px-2 text-center font-mono">{g.cantidad}</td>
+                                <td className="py-1 px-2 text-right font-mono">Gs. {Number(g.precioUnitario).toLocaleString('es-PY')}</td>
+                                <td className="py-1 px-2 text-center font-mono text-[10px]">{g.tipoIva === 'exenta' ? 'Ex.' : g.tipoIva + '%'}</td>
+                                <td className="py-1 px-2 text-right font-mono font-bold text-slate-900">Gs. {Number(g.total).toLocaleString('es-PY')}</td>
+                              </tr>
+                            ))
+                        ) : (
+                          <tr>
+                            <td colSpan={5} className="py-2 text-center text-slate-400 italic text-[11px]">Sin gastos administrativos cargados.</td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* TABLA 3: HONORARIOS (`honorarios`) */}
                 <div className="mb-3">
                   <div style={{ backgroundColor: "#f1f5f9", borderColor: "#cbd5e1" }} className="px-3 py-1.5 rounded-lg flex justify-between items-center text-xs font-black uppercase text-slate-900 tracking-wide mb-1 border">
-                    <span>II. {esAbogado ? 'SERVICIOS JURÍDICOS Y HONORARIOS PROFESIONALES' : 'Servicios Notariales, Honorarios, Materiales y Gestiones'}</span>
-                    <span className="font-mono text-amber-800">Subtotal: Gs. {liquidacion.totalVentaServicios.toLocaleString('es-PY')}</span>
+                    <span>{esAbogado ? 'II. SERVICIOS JURÍDICOS Y HONORARIOS PROFESIONALES' : 'III. HONORARIOS'}</span>
+                    <span className="font-mono text-amber-800">
+                      {!esAbogado && liquidacion.descuentoAplicado > 0 ? 'Neto: ' : 'Subtotal: '}
+                      Gs. {(esAbogado ? liquidacion.totalVentaServicios : liquidacion.honorariosNetos).toLocaleString('es-PY')}
+                    </span>
                   </div>
                   <table className="w-full text-xs border-collapse">
                     <thead>
                       <tr className="border-b border-slate-300 text-[10px] text-slate-500 font-bold uppercase">
-                        <th className="py-1 px-2 text-left">Descripción del Servicio</th>
+                        <th className="py-1 px-2 text-left">
+                          {esAbogado ? 'Descripción del Servicio' : 'Descripción del Honorario Profesional'}
+                        </th>
                         <th className="py-1 px-2 text-center w-16">Cant.</th>
                         <th className="py-1 px-2 text-right w-24">Precio Unit.</th>
                         <th className="py-1 px-2 text-center w-14">IVA</th>
@@ -5136,80 +5990,61 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                       </tr>
                     </thead>
                     <tbody>
-                      {servicios.filter(s => s.activo).length > 0 ? (
-                        servicios.filter(s => s.activo).map(s => (
-                          <tr key={s.id} className="border-b border-slate-100">
-                            <td className="py-1 px-2 text-slate-800">{s.descripcion}</td>
-                            <td className="py-1 px-2 text-center font-mono">{s.cantidad}</td>
-                            <td className="py-1 px-2 text-right font-mono">Gs. {Number(s.precioUnitario).toLocaleString('es-PY')}</td>
-                            <td className="py-1 px-2 text-center font-mono text-[10px]">{s.tipoIva === 'exenta' ? 'Ex.' : s.tipoIva + '%'}</td>
-                            <td className="py-1 px-2 text-right font-mono font-bold text-slate-900">Gs. {Number(s.total).toLocaleString('es-PY')}</td>
-                          </tr>
-                        ))
+                      {honorariosRender.filter((h) => h.activo).length > 0 ? (
+                        honorariosRender
+                          .filter((h) => h.activo)
+                          .map((h) => (
+                            <tr key={h.id} className="border-b border-slate-100">
+                              <td className="py-1 px-2 text-slate-800">{h.descripcion}</td>
+                              <td className="py-1 px-2 text-center font-mono">{h.cantidad}</td>
+                              <td className="py-1 px-2 text-right font-mono">Gs. {Number(h.precioUnitario).toLocaleString('es-PY')}</td>
+                              <td className="py-1 px-2 text-center font-mono text-[10px]">{h.tipoIva === 'exenta' ? 'Ex.' : h.tipoIva + '%'}</td>
+                              <td className="py-1 px-2 text-right font-mono font-bold text-slate-900">Gs. {Number(h.total).toLocaleString('es-PY')}</td>
+                            </tr>
+                          ))
                       ) : (
                         <tr>
-                          <td colSpan={5} className="py-2 text-center text-slate-400 italic text-[11px]">Sin honorarios de servicios cargados.</td>
+                          <td colSpan={5} className="py-2 text-center text-slate-400 italic text-[11px]">Sin honorarios profesionales cargados.</td>
                         </tr>
+                      )}
+                      {!esAbogado && liquidacion.descuentoAplicado > 0 && (
+                        <>
+                          <tr className="border-b border-slate-100">
+                            <td colSpan={4} className="py-1 px-2 text-slate-700">Subtotal Bruto de Honorarios Profesionales</td>
+                            <td className="py-1 px-2 text-right font-mono font-semibold text-slate-900">
+                              Gs. {liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}
+                            </td>
+                          </tr>
+                          <tr className="border-b border-slate-100">
+                            <td colSpan={4} className="py-1 px-2 text-amber-700 font-semibold">
+                              Descuento sobre Honorarios Profesionales{descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono font-bold text-amber-700">
+                              - Gs. {liquidacion.descuentoAplicado.toLocaleString('es-PY')}
+                            </td>
+                          </tr>
+                          <tr style={{ backgroundColor: "#f8fafc" }} className="border-b border-slate-300">
+                            <td colSpan={4} className="py-1.5 px-2 font-bold text-slate-900">Honorarios Netos</td>
+                            <td className="py-1.5 px-2 text-right font-mono font-bold text-slate-900">
+                              Gs. {liquidacion.honorariosNetos.toLocaleString('es-PY')}
+                            </td>
+                          </tr>
+                        </>
                       )}
                     </tbody>
                   </table>
                 </div>
 
-                {/* BLOQUE 3. HONORARIOS (EXCLUSIVO ESCRIBANÍA) */}
-                {!esAbogado && (
-                  <div className="mb-3">
-                    <div
-                      style={{ backgroundColor: "#f1f5f9", borderColor: "#cbd5e1" }}
-                      className="px-3 py-1.5 rounded-lg flex justify-between items-center text-xs font-black uppercase text-slate-900 tracking-wide mb-1 border"
-                    >
-                      <span>3. HONORARIOS</span>
-                      <span className="font-mono text-slate-900">
-                        Neto: Gs. {liquidacion.honorariosNetos.toLocaleString('es-PY')}
-                      </span>
-                    </div>
-                    <table className="w-full text-xs border-collapse">
-                      <tbody>
-                        <tr className="border-b border-slate-100">
-                          <td className="py-1 px-2 text-slate-700">Subtotal Bruto de Honorarios Profesionales</td>
-                          <td className="py-1 px-2 text-right font-mono font-semibold text-slate-900 w-36">
-                            Gs. {liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}
-                          </td>
-                        </tr>
-                        {liquidacion.descuentoAplicado > 0 && (
-                          <tr className="border-b border-slate-100">
-                            <td className="py-1 px-2 text-amber-700 font-semibold">
-                              Descuento sobre Honorarios Profesionales{descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}
-                            </td>
-                            <td className="py-1 px-2 text-right font-mono font-bold text-amber-700 w-36">
-                              - Gs. {liquidacion.descuentoAplicado.toLocaleString('es-PY')}
-                            </td>
-                          </tr>
-                        )}
-                        <tr className="border-b border-slate-200">
-                          <td className="py-1.5 px-2 font-bold text-slate-900">Honorarios Netos</td>
-                          <td className="py-1.5 px-2 text-right font-mono font-bold text-slate-900 w-36">
-                            Gs. {liquidacion.honorariosNetos.toLocaleString('es-PY')}
-                          </td>
-                        </tr>
-                        <tr style={{ backgroundColor: "#f8fafc" }} className="border-b border-slate-300">
-                          <td className="py-1.5 px-2 font-bold text-slate-800">Subtotal Ventas / Honorarios (Neto)</td>
-                          <td className="py-1.5 px-2 text-right font-mono font-bold text-slate-900 w-36">
-                            Gs. {liquidacion.totalVentaServicios.toLocaleString('es-PY')}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {/* CUADRO DE LIQUIDACIÓN Y TOTALES */}
+                {/* CUADRO DE LIQUIDACIÓN Y TOTALES (SUMA DE LOS 3 GRUPOS) */}
                 <div style={{ backgroundColor: "#ffffff", borderColor: "#0f172a" }} className="border-2 rounded-xl p-3 mb-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="text-[10px] text-slate-600 sm:border-r border-slate-200 pr-2">
                     <span className="font-black uppercase tracking-wider text-slate-800 block mb-1">Liquidación Tributaria (IVA):</span>
                     <div className="grid grid-cols-2 gap-1 font-mono">
-                      <span>Exentas:</span><span className="text-right">Gs. {liquidacion.subtotalServiciosExentas.toLocaleString('es-PY')}</span>
+                      <span>Exentas (c/ Tasas):</span><span className="text-right">Gs. {(liquidacion.subtotalTasasReembolso + liquidacion.subtotalServiciosExentas).toLocaleString('es-PY')}</span>
                       <span>Gravadas 5%:</span><span className="text-right">Gs. {liquidacion.subtotalServicios5.toLocaleString('es-PY')}</span>
                       <span>Gravadas 10%:</span><span className="text-right">Gs. {liquidacion.subtotalServicios10.toLocaleString('es-PY')}</span>
+                      <span>Liquidación IVA 5%:</span><span className="text-right">Gs. {liquidacion.iva5.toLocaleString('es-PY')}</span>
+                      <span>Liquidación IVA 10%:</span><span className="text-right">Gs. {liquidacion.iva10.toLocaleString('es-PY')}</span>
                       <span className="font-bold text-slate-900">Total IVA Liq.:</span>
                       <span className="text-right font-bold text-slate-900">Gs. {liquidacion.totalIvaLiquidado.toLocaleString('es-PY')}</span>
                     </div>
@@ -5220,28 +6055,34 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                       {!esAbogado ? (
                         <>
                           <div className="flex justify-between text-slate-600">
-                            <span>Subtotal Honorarios:</span>
-                            <span className="font-mono font-semibold">Gs. {liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}</span>
-                          </div>
-                          {liquidacion.descuentoAplicado > 0 && (
-                            <div className="flex justify-between text-amber-700 font-semibold">
-                              <span>Descuento aplicado{descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}:</span>
-                              <span className="font-mono">- Gs. {liquidacion.descuentoAplicado.toLocaleString('es-PY')}</span>
-                            </div>
-                          )}
-                          <div className="flex justify-between text-slate-900 font-bold">
-                            <span>Honorarios Netos:</span>
-                            <span className="font-mono">Gs. {liquidacion.honorariosNetos.toLocaleString('es-PY')}</span>
+                            <span>1. Tasas Judiciales (Exentas):</span>
+                            <span className="font-mono font-semibold">Gs. {liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}</span>
                           </div>
                           <div className="flex justify-between text-slate-600">
-                            <span>Gastos, Materiales y Tasas (RUN / SIJ):</span>
-                            <span className="font-mono font-semibold">Gs. {liquidacion.subtotalGastosMaterialesTasas.toLocaleString('es-PY')}</span>
+                            <span>2. Gastos Administrativos:</span>
+                            <span className="font-mono font-semibold">Gs. {liquidacion.subtotalGastosAdministrativos.toLocaleString('es-PY')}</span>
+                          </div>
+                          {liquidacion.descuentoAplicado > 0 && (
+                            <>
+                              <div className="flex justify-between text-slate-600">
+                                <span>3. Honorarios (Bruto):</span>
+                                <span className="font-mono font-semibold">Gs. {liquidacion.subtotalHonorariosBruto.toLocaleString('es-PY')}</span>
+                              </div>
+                              <div className="flex justify-between text-amber-700 font-semibold">
+                                <span>Descuento Honorarios{descuentoTipo === 'porcentaje' ? ` (${descuentoValor}%)` : ''}:</span>
+                                <span className="font-mono">- Gs. {liquidacion.descuentoAplicado.toLocaleString('es-PY')}</span>
+                              </div>
+                            </>
+                          )}
+                          <div className="flex justify-between text-slate-900 font-bold">
+                            <span>3. Honorarios{liquidacion.descuentoAplicado > 0 ? ' Netos' : ''}:</span>
+                            <span className="font-mono">Gs. {liquidacion.honorariosNetos.toLocaleString('es-PY')}</span>
                           </div>
                         </>
                       ) : (
                         <>
                           <div className="flex justify-between text-slate-600">
-                            <span>Subtotal Tasas:</span>
+                            <span>Subtotal Tasas Judiciales:</span>
                             <span className="font-mono font-semibold">Gs. {liquidacion.subtotalTasasReembolso.toLocaleString('es-PY')}</span>
                           </div>
                           <div className="flex justify-between text-slate-600">
@@ -5260,7 +6101,7 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
 
                 {/* OBSERVACIONES */}
                 <div className="border-l-2 border-slate-300 pl-2.5 text-[10px] text-slate-500 mb-6">
-                  <strong className="text-slate-700">Observaciones:</strong> {observaciones}
+                  <strong className="text-slate-700">Validez y Observaciones:</strong> {observaciones || OBSERVACIONES_ESCRIBANIA_DEFAULT}
                 </div>
               </div>
 
@@ -5316,8 +6157,13 @@ export const ModuloPresupuestos: React.FC<ModuloPresupuestosProps> = ({
                   {presupuestosGuardados.map((p) => {
                     const montoFmt = typeof p.montoTotal === 'number' ? `Gs. ${p.montoTotal.toLocaleString('es-PY')}` : 'Gs. 0';
                     const fechaFmt = p.fechaEmision || 'Fecha no registrada';
-                    const totalTasasGuardado = Array.isArray(p.tasas)
-                      ? p.tasas
+                    const listaTasasGuardada = Array.isArray(p.tasasJudiciales)
+                      ? p.tasasJudiciales
+                      : Array.isArray(p.tasas)
+                        ? p.tasas
+                        : null;
+                    const totalTasasGuardado = listaTasasGuardada
+                      ? listaTasasGuardada
                           .filter((t: any) => t?.activo && Number(t?.monto || 0) > 0)
                           .reduce((acc: number, t: any) => acc + (Number(t.monto) || 0), 0)
                       : Number(p.subtotalTasasReembolso || 0);

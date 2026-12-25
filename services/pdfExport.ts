@@ -501,8 +501,11 @@ export interface PresupuestoPdfInput {
   clienteTelefono?: string;
   clienteDireccion?: string;
   tasas: PresupuestoPdfTasaItem[];
+  gastosAdministrativos?: PresupuestoPdfServicioItem[];
+  honorarios?: PresupuestoPdfServicioItem[];
   servicios: PresupuestoPdfServicioItem[];
   subtotalTasas: number;
+  subtotalGastosAdministrativos?: number;
   subtotalServicios: number;
   subtotalHonorarios?: number;
   descuentoTipo?: 'porcentaje' | 'monto';
@@ -510,6 +513,11 @@ export interface PresupuestoPdfInput {
   descuentoMonto?: number;
   honorariosNetos?: number;
   subtotalGastosMaterialesTasas?: number;
+  iva5?: number;
+  iva10?: number;
+  subtotalServiciosExentas?: number;
+  subtotalServicios5?: number;
+  subtotalServicios10?: number;
   totalIva?: number;
   totalGeneral: number;
   totalLetras?: string;
@@ -1188,73 +1196,99 @@ export const generatePresupuestoPdfBase64 = (input: PresupuestoPdfInput): Genera
 
   drawTableHeader();
 
-  if (input.tasas.length > 0) {
-    drawSectionTitle('1. TASAS OFICIALES, IMPUESTOS Y GASTOS DE GESTIÓN (REEMBOLSOS)');
-    input.tasas.forEach((t, idx) => {
-      const label = t.numeroComprobantePago
-        ? `${t.descripcion} (Comp.: ${t.numeroComprobantePago})`
-        : t.descripcion;
-      const montoStr = new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(
-        Math.round(Number(t.monto) || 0)
-      );
-      drawRow(label, '1', 'Exenta', montoStr, idx);
-    });
-  }
+  const use3GruposSeparados =
+    !isLawyer &&
+    (Array.isArray(input.gastosAdministrativos) || Array.isArray(input.honorarios));
+  const gastosPdf = Array.isArray(input.gastosAdministrativos) ? input.gastosAdministrativos : [];
+  const honorariosPdf = Array.isArray(input.honorarios) ? input.honorarios : [];
 
-  if (input.servicios.length > 0) {
-    drawSectionTitle(
-      isLawyer
-        ? '2. HONORARIOS PROFESIONALES Y SERVICIOS JURÍDICOS'
-        : '2. HONORARIOS PROFESIONALES Y SERVICIOS NOTARIALES'
-    );
-    input.servicios.forEach((s, idx) => {
-      const cantNum = Number(s.cantidad) || 1;
-      const unitNum = Number(s.precioUnitario) || 0;
-      const totNum = Number(s.total ?? cantNum * unitNum) || 0;
-      const ivaTag = s.tipoIva && s.tipoIva !== 'exenta' ? ` (IVA ${s.tipoIva}%)` : '';
-      drawRow(
-        `${s.descripcion}${ivaTag}`,
-        String(cantNum),
-        new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(Math.round(unitNum)),
-        new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(Math.round(totNum)),
-        idx
-      );
-    });
-  }
-
-  if (input.tasas.length === 0 && input.servicios.length === 0) {
-    drawRow(
-      isLawyer
-        ? 'Servicios jurídicos y gestiones procesales según detalle acordado'
-        : 'Servicios y gestiones notariales según detalle acordado',
-      '1',
-      '-',
-      formatMontoPdf(input.totalGeneral, 'PYG'),
-      0
-    );
-  }
-
-  // Bloque 3. HONORARIOS (Exclusivo Escribanía, ubicado antes del cierre/liquidación)
-  const useEscribaniaDesglose = !isLawyer && typeof input.subtotalHonorarios === 'number';
   const descuentoMontoPdf = Math.max(0, Math.round(Number(input.descuentoMonto) || 0));
-  const tieneDescuentoPdf = useEscribaniaDesglose && descuentoMontoPdf > 0;
+  const useEscribaniaDesglose = !isLawyer && typeof input.subtotalHonorarios === 'number';
+  const tieneDescuentoPdf = (use3GruposSeparados || useEscribaniaDesglose) && descuentoMontoPdf > 0;
+  const iva5Pdf = Math.max(0, Math.round(Number(input.iva5) || 0));
+  const iva10Pdf = Math.max(0, Math.round(Number(input.iva10) || 0));
   const hasIvaPdf = Boolean(input.totalIva && input.totalIva > 0);
+  const pctTagSection =
+    input.descuentoTipo === 'porcentaje' && input.descuentoValor
+      ? ` (${input.descuentoValor}%)`
+      : '';
 
-  if (useEscribaniaDesglose) {
-    const subHonSection = Math.round(Number(input.subtotalHonorarios) || 0);
-    const honNetosSection = Math.round(Number(input.honorariosNetos ?? subHonSection) || 0);
-    const subServNetoSection = Math.round(Number(input.subtotalServicios) || 0);
-    const pctTagSection =
-      input.descuentoTipo === 'porcentaje' && input.descuentoValor
-        ? ` (${input.descuentoValor}%)`
-        : '';
-
-    drawSectionTitle('3. HONORARIOS');
-    drawSummaryTableRow(
-      'Subtotal Bruto de Honorarios Profesionales',
-      new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(subHonSection)
+  const renderItemServicioPdf = (s: PresupuestoPdfServicioItem, idx: number) => {
+    const cantNum = Number(s.cantidad) || 1;
+    const unitNum = Number(s.precioUnitario) || 0;
+    const totNum = Number(s.total ?? cantNum * unitNum) || 0;
+    const ivaTag = s.tipoIva && s.tipoIva !== 'exenta' ? ` (IVA ${s.tipoIva}%)` : ' (Exenta)';
+    drawRow(
+      `${s.descripcion}${ivaTag}`,
+      String(cantNum),
+      new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(Math.round(unitNum)),
+      new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(Math.round(totNum)),
+      idx
     );
+  };
+
+  if (use3GruposSeparados) {
+    // 1. TASAS JUDICIALES
+    drawSectionTitle('1. TASAS JUDICIALES (EXENTAS DE IVA)');
+    if (input.tasas.length > 0) {
+      input.tasas.forEach((t, idx) => {
+        const label = t.numeroComprobantePago
+          ? `${t.descripcion} (Comp.: ${t.numeroComprobantePago})`
+          : t.descripcion;
+        const montoStr = new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(
+          Math.round(Number(t.monto) || 0)
+        );
+        drawRow(label, '1', 'Exenta', montoStr, idx);
+      });
+    } else {
+      drawSummaryTableRow('Sin tasas judiciales asignadas', '0', { color: [100, 116, 139] });
+    }
+    drawSummaryTableRow(
+      'Subtotal Tasas Judiciales',
+      new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(
+        Math.round(Number(input.subtotalTasas) || 0)
+      ),
+      { bold: true, color: [15, 23, 42], bgFill: [241, 245, 249] }
+    );
+
+    // 2. GASTOS ADMINISTRATIVOS
+    drawSectionTitle('2. GASTOS ADMINISTRATIVOS');
+    if (gastosPdf.length > 0) {
+      gastosPdf.forEach(renderItemServicioPdf);
+    } else {
+      drawSummaryTableRow('Sin gastos administrativos cargados', '0', { color: [100, 116, 139] });
+    }
+    const subGastosAdmin = Math.round(
+      Number(
+        input.subtotalGastosAdministrativos ??
+          gastosPdf.reduce((acc, g) => acc + (Number(g.total) || 0), 0)
+      ) || 0
+    );
+    drawSummaryTableRow(
+      'Subtotal Gastos Administrativos',
+      new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(subGastosAdmin),
+      { bold: true, color: [15, 23, 42], bgFill: [241, 245, 249] }
+    );
+
+    // 3. HONORARIOS
+    drawSectionTitle('3. HONORARIOS');
+    if (honorariosPdf.length > 0) {
+      honorariosPdf.forEach(renderItemServicioPdf);
+    } else {
+      drawSummaryTableRow('Sin honorarios profesionales cargados', '0', { color: [100, 116, 139] });
+    }
+    const subHonBruto = Math.round(
+      Number(
+        input.subtotalHonorarios ??
+          honorariosPdf.reduce((acc, h) => acc + (Number(h.total) || 0), 0)
+      ) || 0
+    );
+    const honNetos = Math.round(Number(input.honorariosNetos ?? subHonBruto - descuentoMontoPdf) || 0);
     if (tieneDescuentoPdf) {
+      drawSummaryTableRow(
+        'Subtotal Bruto de Honorarios Profesionales',
+        new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(subHonBruto)
+      );
       drawSummaryTableRow(
         `Descuento sobre Honorarios Profesionales${pctTagSection}`,
         `- ${new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(descuentoMontoPdf)}`,
@@ -1262,28 +1296,90 @@ export const generatePresupuestoPdfBase64 = (input: PresupuestoPdfInput): Genera
       );
     }
     drawSummaryTableRow(
-      'Honorarios Netos',
-      new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(honNetosSection),
-      { bold: true, color: [15, 23, 42] }
-    );
-    drawSummaryTableRow(
-      'Subtotal Ventas / Honorarios (Neto)',
-      new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(subServNetoSection),
+      tieneDescuentoPdf ? 'Subtotal Honorarios Netos' : 'Subtotal Honorarios',
+      new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(honNetos),
       { bold: true, color: [15, 23, 42], bgFill: [241, 245, 249] }
     );
+  } else {
+    if (input.tasas.length > 0) {
+      drawSectionTitle('1. TASAS OFICIALES, IMPUESTOS Y GASTOS DE GESTIÓN (REEMBOLSOS)');
+      input.tasas.forEach((t, idx) => {
+        const label = t.numeroComprobantePago
+          ? `${t.descripcion} (Comp.: ${t.numeroComprobantePago})`
+          : t.descripcion;
+        const montoStr = new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(
+          Math.round(Number(t.monto) || 0)
+        );
+        drawRow(label, '1', 'Exenta', montoStr, idx);
+      });
+    }
+
+    if (input.servicios.length > 0) {
+      drawSectionTitle(
+        isLawyer
+          ? '2. HONORARIOS PROFESIONALES Y SERVICIOS JURÍDICOS'
+          : '2. HONORARIOS PROFESIONALES Y SERVICIOS NOTARIALES'
+      );
+      input.servicios.forEach(renderItemServicioPdf);
+    }
+
+    if (input.tasas.length === 0 && input.servicios.length === 0) {
+      drawRow(
+        isLawyer
+          ? 'Servicios jurídicos y gestiones procesales según detalle acordado'
+          : 'Servicios y gestiones notariales según detalle acordado',
+        '1',
+        '-',
+        formatMontoPdf(input.totalGeneral, 'PYG'),
+        0
+      );
+    }
+
+    if (useEscribaniaDesglose) {
+      const subHonSection = Math.round(Number(input.subtotalHonorarios) || 0);
+      const honNetosSection = Math.round(Number(input.honorariosNetos ?? subHonSection) || 0);
+      const subServNetoSection = Math.round(Number(input.subtotalServicios) || 0);
+
+      drawSectionTitle('3. HONORARIOS');
+      drawSummaryTableRow(
+        'Subtotal Bruto de Honorarios Profesionales',
+        new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(subHonSection)
+      );
+      if (tieneDescuentoPdf) {
+        drawSummaryTableRow(
+          `Descuento sobre Honorarios Profesionales${pctTagSection}`,
+          `- ${new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(descuentoMontoPdf)}`,
+          { bold: true, color: [180, 83, 9] }
+        );
+      }
+      drawSummaryTableRow(
+        'Honorarios Netos',
+        new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(honNetosSection),
+        { bold: true, color: [15, 23, 42] }
+      );
+      drawSummaryTableRow(
+        'Subtotal Ventas / Honorarios (Neto)',
+        new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(subServNetoSection),
+        { bold: true, color: [15, 23, 42], bgFill: [241, 245, 249] }
+      );
+    }
   }
 
   cursorY += 5;
 
-  // Bloque de totales
-  let totalBoxH = hasIvaPdf ? 31 : 25;
-  if (useEscribaniaDesglose) {
-    // Filas: Subtotal Honorarios, (Descuento?), Honorarios Netos, Gastos/Materiales/Tasas, (IVA?), Total General
-    let extraRows = 3; // Subtotal Honorarios + Honorarios Netos + Gastos/Materiales/Tasas
-    if (tieneDescuentoPdf) extraRows += 1;
-    if (hasIvaPdf) extraRows += 1;
-    totalBoxH = 15 + extraRows * 5.2;
+  // Bloque de totales (Suma estricta de los 3 grupos + desglose IVA)
+  let summaryRowCount = 2; // Fallback 2 filas
+  if (use3GruposSeparados) {
+    summaryRowCount = 3; // 1. Tasas + 2. Gastos Admin + 3. Honorarios
+    if (tieneDescuentoPdf) summaryRowCount += 2; // Bruto + Descuento antes de Honorarios Netos
+  } else if (useEscribaniaDesglose) {
+    summaryRowCount = 3 + (tieneDescuentoPdf ? 1 : 0);
   }
+  if (hasIvaPdf) {
+    summaryRowCount += 1;
+    if (iva10Pdf > 0 && iva5Pdf > 0) summaryRowCount += 2;
+  }
+  const totalBoxH = 15.5 + summaryRowCount * 5.2;
 
   ensureSpace(totalBoxH + 14);
   doc.setFillColor(248, 250, 252);
@@ -1296,7 +1392,44 @@ export const generatePresupuestoPdfBase64 = (input: PresupuestoPdfInput): Genera
   doc.setFontSize(8.8);
   doc.setTextColor(71, 85, 105);
 
-  if (useEscribaniaDesglose) {
+  if (use3GruposSeparados) {
+    const subTasas = Math.round(Number(input.subtotalTasas) || 0);
+    const subGastos = Math.round(
+      Number(
+        input.subtotalGastosAdministrativos ??
+          gastosPdf.reduce((acc, g) => acc + (Number(g.total) || 0), 0)
+      ) || 0
+    );
+    const subHon = Math.round(Number(input.subtotalHonorarios) || 0);
+    const honNetos = Math.round(Number(input.honorariosNetos ?? subHon - descuentoMontoPdf) || 0);
+
+    doc.text('1. Tasas Judiciales (Exentas de IVA):', margin + 5, totY);
+    doc.text(formatMontoPdf(subTasas, 'PYG'), colTotalX, totY, { align: 'right' });
+
+    totY += 5.2;
+    doc.text('2. Gastos Administrativos:', margin + 5, totY);
+    doc.text(formatMontoPdf(subGastos, 'PYG'), colTotalX, totY, { align: 'right' });
+
+    if (tieneDescuentoPdf) {
+      totY += 5.2;
+      doc.text('3. Honorarios (Bruto):', margin + 5, totY);
+      doc.text(formatMontoPdf(subHon, 'PYG'), colTotalX, totY, { align: 'right' });
+
+      totY += 5.2;
+      doc.setTextColor(180, 83, 9);
+      doc.text(`Descuento sobre Honorarios${pctTagSection}:`, margin + 5, totY);
+      doc.text(`- ${formatMontoPdf(descuentoMontoPdf, 'PYG')}`, colTotalX, totY, { align: 'right' });
+      doc.setTextColor(71, 85, 105);
+    }
+
+    totY += 5.2;
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text(tieneDescuentoPdf ? '3. Honorarios Netos:' : '3. Honorarios:', margin + 5, totY);
+    doc.text(formatMontoPdf(honNetos, 'PYG'), colTotalX, totY, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+  } else if (useEscribaniaDesglose) {
     const subHon = Math.round(Number(input.subtotalHonorarios) || 0);
     const honNetos = Math.round(Number(input.honorariosNetos ?? subHon) || 0);
     const gastosMatTasas = Math.round(
@@ -1308,12 +1441,8 @@ export const generatePresupuestoPdfBase64 = (input: PresupuestoPdfInput): Genera
 
     if (tieneDescuentoPdf) {
       totY += 5.2;
-      const pctTag =
-        input.descuentoTipo === 'porcentaje' && input.descuentoValor
-          ? ` (${input.descuentoValor}%)`
-          : '';
       doc.setTextColor(180, 83, 9);
-      doc.text(`Descuento aplicado sobre Honorarios${pctTag}:`, margin + 5, totY);
+      doc.text(`Descuento aplicado sobre Honorarios${pctTagSection}:`, margin + 5, totY);
       doc.text(`- ${formatMontoPdf(descuentoMontoPdf, 'PYG')}`, colTotalX, totY, { align: 'right' });
       doc.setTextColor(71, 85, 105);
     }
@@ -1330,7 +1459,7 @@ export const generatePresupuestoPdfBase64 = (input: PresupuestoPdfInput): Genera
     doc.text('Gastos, Materiales y Tasas (RUN / SIJ):', margin + 5, totY);
     doc.text(formatMontoPdf(gastosMatTasas, 'PYG'), colTotalX, totY, { align: 'right' });
   } else {
-    doc.text('Subtotal Tasas y Reembolsos:', margin + 5, totY);
+    doc.text('Subtotal Tasas Judiciales:', margin + 5, totY);
     doc.text(formatMontoPdf(input.subtotalTasas, 'PYG'), colTotalX, totY, { align: 'right' });
 
     totY += 5.2;
@@ -1339,8 +1468,23 @@ export const generatePresupuestoPdfBase64 = (input: PresupuestoPdfInput): Genera
   }
 
   if (hasIvaPdf && input.totalIva) {
+    if (iva10Pdf > 0 && iva5Pdf > 0) {
+      totY += 5.2;
+      doc.text('Liquidación IVA 10%:', margin + 5, totY);
+      doc.text(formatMontoPdf(iva10Pdf, 'PYG'), colTotalX, totY, { align: 'right' });
+
+      totY += 5.2;
+      doc.text('Liquidación IVA 5%:', margin + 5, totY);
+      doc.text(formatMontoPdf(iva5Pdf, 'PYG'), colTotalX, totY, { align: 'right' });
+    }
     totY += 5.2;
-    doc.text('Total IVA Incluido / Liquidado:', margin + 5, totY);
+    const ivaDetalle =
+      iva10Pdf > 0 && iva5Pdf === 0
+        ? ' (10%)'
+        : iva5Pdf > 0 && iva10Pdf === 0
+          ? ' (5%)'
+          : '';
+    doc.text(`Total IVA Incluido / Liquidado${ivaDetalle}:`, margin + 5, totY);
     doc.text(formatMontoPdf(input.totalIva, 'PYG'), colTotalX, totY, { align: 'right' });
   }
 
