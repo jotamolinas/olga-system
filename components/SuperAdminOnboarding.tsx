@@ -35,7 +35,11 @@ import {
   Send,
   AlertTriangle,
   FileText,
-  Unlock
+  Unlock,
+  MapPin,
+  Phone,
+  Hash,
+  RotateCcw
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
@@ -83,10 +87,29 @@ export interface EmpresaSifenDoc {
   activo: boolean;
   establecimiento: string;
   puntoExpedicion: string;
+  nombreFantasia: string;
+  denominacionSucursal: string;
+  tipoContribuyente?: number;
+  tipoTransaccion?: number;
+  numeroCasa: string;
+  departamento?: number;
+  departamentoDescripcion: string;
+  distrito?: number;
+  distritoDescripcion: string;
+  ciudad?: number;
+  ciudadDescripcion: string;
   direccion: string;
   telefono: string;
   correo: string;
   actividadesEconomicas: ActividadEconomicaSifen[];
+}
+
+interface ContadorCorrelativoDoc {
+  id: string;
+  ambiente: string;
+  timbradoNumero: string;
+  ultimoNumero: number;
+  numeroFormateado: string;
 }
 
 interface UsuarioResumen {
@@ -248,15 +271,108 @@ interface FormState {
   llaveMaestra: string;
   ambiente: 'test' | 'prod';
   activo: boolean;
-  // Campos adicionales opcionales
-  nombreFantasia?: string;
+  // Campos fiscales, sucursal y geográficos SIFEN
+  nombreFantasia: string;
+  denominacionSucursal: string;
   timbradoNumero?: string;
   timbradoFecha?: string;
+  tipoContribuyente: string;
+  tipoTransaccion: string;
+  numeroCasa: string;
+  departamento: string;
+  departamentoDescripcion: string;
+  distrito: string;
+  distritoDescripcion: string;
+  ciudad: string;
+  ciudadDescripcion: string;
   establecimiento?: string;
   puntoExpedicion?: string;
   direccion?: string;
   telefono?: string;
   correo?: string;
+}
+
+function parseOptionalNumber(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const valor = String(raw).trim();
+  if (valor === '') return undefined;
+  const n = Number(valor);
+  if (Number.isNaN(n) || !Number.isFinite(n)) return undefined;
+  return n;
+}
+
+function normalizeThreeDigitCode(raw: string | undefined, fallback = '001'): string {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  if (!digits) return fallback;
+  return digits.slice(0, 3).padStart(3, '0');
+}
+
+function stripUndefinedFields<T extends Record<string, any>>(obj: T): Record<string, any> {
+  const clean: Record<string, any> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      clean[key] = value;
+    }
+  }
+  return clean;
+}
+
+function getTipoContribuyenteLabel(val?: number): string {
+  if (val === 1) return 'Persona Física';
+  if (val === 2) return 'Persona Jurídica';
+  return '—';
+}
+
+function getTipoTransaccionLabel(val?: number): string {
+  if (val === 1) return 'Venta de mercadería';
+  if (val === 2) return 'Prestación de servicios';
+  if (val === 3) return 'Mixto';
+  return '—';
+}
+
+function buildSifenEmisorExtraFields(state: FormState): Record<string, any> {
+  const extra: Record<string, any> = {
+    establecimiento: normalizeThreeDigitCode(state.establecimiento, '001'),
+    puntoExpedicion: normalizeThreeDigitCode(state.puntoExpedicion, '001'),
+    timbradoNumero: (state.timbradoNumero || '').trim(),
+    timbradoFecha: (state.timbradoFecha || '').trim(),
+    nombreFantasia: (state.nombreFantasia || '').trim(),
+    denominacionSucursal: (state.denominacionSucursal || '').trim() || 'Casa Matriz',
+    numeroCasa: (state.numeroCasa || '').trim() || '0',
+    direccion: (state.direccion || '').trim(),
+    telefono: (state.telefono || '').trim(),
+    correo: (state.correo || '').trim(),
+    departamentoDescripcion: (state.departamentoDescripcion || '').trim().toUpperCase(),
+    distritoDescripcion: (state.distritoDescripcion || '').trim().toUpperCase(),
+    ciudadDescripcion: (state.ciudadDescripcion || '').trim().toUpperCase()
+  };
+
+  const tipoContribuyenteNum = parseOptionalNumber(state.tipoContribuyente);
+  if (tipoContribuyenteNum !== undefined) {
+    extra.tipoContribuyente = tipoContribuyenteNum;
+  }
+
+  const tipoTransaccionNum = parseOptionalNumber(state.tipoTransaccion);
+  if (tipoTransaccionNum !== undefined) {
+    extra.tipoTransaccion = tipoTransaccionNum;
+  }
+
+  const departamentoNum = parseOptionalNumber(state.departamento);
+  if (departamentoNum !== undefined) {
+    extra.departamento = departamentoNum;
+  }
+
+  const distritoNum = parseOptionalNumber(state.distrito);
+  if (distritoNum !== undefined) {
+    extra.distrito = distritoNum;
+  }
+
+  const ciudadNum = parseOptionalNumber(state.ciudad);
+  if (ciudadNum !== undefined) {
+    extra.ciudad = ciudadNum;
+  }
+
+  return stripUndefinedFields(extra);
 }
 
 interface NotificationState {
@@ -320,8 +436,19 @@ function normalizeEmpresaDoc(docId: string, data: Record<string, any>): EmpresaS
         ''
     ).trim(),
     activo: data.activo === undefined ? true : Boolean(data.activo),
-    establecimiento: String(data.establecimiento ?? '001').trim(),
-    puntoExpedicion: String(data.puntoExpedicion ?? '001').trim(),
+    establecimiento: String(data.establecimiento ?? '001').trim() || '001',
+    puntoExpedicion: String(data.puntoExpedicion ?? '001').trim() || '001',
+    nombreFantasia: String(data.nombreFantasia ?? '').trim(),
+    denominacionSucursal: String(data.denominacionSucursal ?? '').trim() || 'Casa Matriz',
+    tipoContribuyente: parseOptionalNumber(data.tipoContribuyente),
+    tipoTransaccion: parseOptionalNumber(data.tipoTransaccion),
+    numeroCasa: String(data.numeroCasa ?? '0').trim() || '0',
+    departamento: parseOptionalNumber(data.departamento),
+    departamentoDescripcion: String(data.departamentoDescripcion ?? '').trim().toUpperCase(),
+    distrito: parseOptionalNumber(data.distrito),
+    distritoDescripcion: String(data.distritoDescripcion ?? '').trim().toUpperCase(),
+    ciudad: parseOptionalNumber(data.ciudad),
+    ciudadDescripcion: String(data.ciudadDescripcion ?? '').trim().toUpperCase(),
     direccion: String(data.direccion ?? '').trim(),
     telefono: String(data.telefono ?? '').trim(),
     correo: String(data.correo ?? data.email ?? '').trim(),
@@ -475,8 +602,19 @@ export const SuperAdminOnboarding: React.FC = () => {
     activo: true,
     establecimiento: '001',
     puntoExpedicion: '001',
+    nombreFantasia: '',
+    denominacionSucursal: 'Casa Matriz',
     timbradoNumero: '',
     timbradoFecha: '',
+    tipoContribuyente: '1',
+    tipoTransaccion: '2',
+    numeroCasa: '0',
+    departamento: '',
+    departamentoDescripcion: '',
+    distrito: '',
+    distritoDescripcion: '',
+    ciudad: '',
+    ciudadDescripcion: '',
     direccion: '',
     telefono: '',
     correo: ''
@@ -494,10 +632,17 @@ export const SuperAdminOnboarding: React.FC = () => {
   // Modo edición ("Editar / Pasar a Prod")
   const [editingEmpresa, setEditingEmpresa] = useState<EmpresaSifenDoc | null>(null);
 
+  // Numeración Correlativa (empresas/{ruc}/contadores)
+  const [contadores, setContadores] = useState<ContadorCorrelativoDoc[]>([]);
+  const [loadingContadores, setLoadingContadores] = useState(false);
+  const [contadoresError, setContadoresError] = useState<string | null>(null);
+  const [confirmResetContadorId, setConfirmResetContadorId] = useState<string | null>(null);
+  const [resettingContadorId, setResettingContadorId] = useState<string | null>(null);
+
   const [archivoCertificado, setArchivoCertificado] = useState<File | null>(null);
   const [mostrarClaveCertificado, setMostrarClaveCertificado] = useState(false);
   const [mostrarLlaveMaestra, setMostrarLlaveMaestra] = useState(false);
-  const [mostrarCamposAvanzados, setMostrarCamposAvanzados] = useState(false);
+  const [mostrarCamposAvanzados, setMostrarCamposAvanzados] = useState(true);
 
   const [loading, setLoading] = useState(false);
   const [notification, setNotification] = useState<NotificationState | null>(null);
@@ -779,6 +924,9 @@ export const SuperAdminOnboarding: React.FC = () => {
         emp.razonSocial.toLowerCase().includes(term) ||
         emp.ambiente.toLowerCase().includes(term) ||
         emp.timbradoNumero.toLowerCase().includes(term) ||
+        emp.telefono.toLowerCase().includes(term) ||
+        emp.ciudadDescripcion.toLowerCase().includes(term) ||
+        emp.departamentoDescripcion.toLowerCase().includes(term) ||
         linkedEmails.includes(term)
       );
     });
@@ -920,6 +1068,9 @@ export const SuperAdminOnboarding: React.FC = () => {
 
   const resetFormulario = (mantenerLlaveMaestra = true) => {
     setEditingEmpresa(null);
+    setContadores([]);
+    setContadoresError(null);
+    setConfirmResetContadorId(null);
     setFormState((prev) => ({
       ruc: '',
       razonSocial: '',
@@ -931,8 +1082,19 @@ export const SuperAdminOnboarding: React.FC = () => {
       activo: true,
       establecimiento: '001',
       puntoExpedicion: '001',
+      nombreFantasia: '',
+      denominacionSucursal: 'Casa Matriz',
       timbradoNumero: '',
       timbradoFecha: '',
+      tipoContribuyente: '1',
+      tipoTransaccion: '2',
+      numeroCasa: '0',
+      departamento: '',
+      departamentoDescripcion: '',
+      distrito: '',
+      distritoDescripcion: '',
+      ciudad: '',
+      ciudadDescripcion: '',
       direccion: '',
       telefono: '',
       correo: ''
@@ -945,6 +1107,121 @@ export const SuperAdminOnboarding: React.FC = () => {
     setArchivoCertificado(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
+    }
+  };
+
+  // Cargar subcolección empresas/{ruc}/contadores al editar una empresa
+  const cargarContadoresEmpresa = async (empresaDocId: string) => {
+    const cleanId = empresaDocId.trim();
+    if (!cleanId || !authReady) {
+      setContadores([]);
+      return;
+    }
+    setLoadingContadores(true);
+    setContadoresError(null);
+    setConfirmResetContadorId(null);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'empresas', cleanId, 'contadores'), limit(50))
+      );
+      const list: ContadorCorrelativoDoc[] = snap.docs.map((d) => {
+        const data = d.data() || {};
+        const parsedUltimo = parseOptionalNumber(data.ultimoNumero);
+        return {
+          id: d.id,
+          ambiente: String(data.ambiente ?? '').trim() || '—',
+          timbradoNumero: String(data.timbradoNumero ?? data.timbrado ?? '').trim() || '—',
+          ultimoNumero: parsedUltimo !== undefined ? parsedUltimo : 0,
+          numeroFormateado: String(data.numeroFormateado ?? '').trim()
+        };
+      });
+      list.sort((a, b) => a.id.localeCompare(b.id, 'es'));
+      setContadores(list);
+    } catch (err: any) {
+      console.error('Error cargando contadores correlativos:', err);
+      setContadoresError(err?.message || 'No se pudieron leer los contadores de esta empresa.');
+    } finally {
+      setLoadingContadores(false);
+    }
+  };
+
+  const editingEmpresaId = editingEmpresa?.id || '';
+  useEffect(() => {
+    if (!editingEmpresaId || !authReady) {
+      setContadores([]);
+      setContadoresError(null);
+      setConfirmResetContadorId(null);
+      return;
+    }
+    let active = true;
+    const load = async () => {
+      setLoadingContadores(true);
+      setContadoresError(null);
+      setConfirmResetContadorId(null);
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'empresas', editingEmpresaId, 'contadores'), limit(50))
+        );
+        if (!active) return;
+        const list: ContadorCorrelativoDoc[] = snap.docs.map((d) => {
+          const data = d.data() || {};
+          const parsedUltimo = parseOptionalNumber(data.ultimoNumero);
+          return {
+            id: d.id,
+            ambiente: String(data.ambiente ?? '').trim() || '—',
+            timbradoNumero: String(data.timbradoNumero ?? data.timbrado ?? '').trim() || '—',
+            ultimoNumero: parsedUltimo !== undefined ? parsedUltimo : 0,
+            numeroFormateado: String(data.numeroFormateado ?? '').trim()
+          };
+        });
+        list.sort((a, b) => a.id.localeCompare(b.id, 'es'));
+        setContadores(list);
+      } catch (err: any) {
+        if (!active) return;
+        console.error('Error cargando contadores correlativos:', err);
+        setContadoresError(err?.message || 'No se pudieron leer los contadores de esta empresa.');
+      } finally {
+        if (active) setLoadingContadores(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [editingEmpresaId, authReady]);
+
+  const handleResetearContador = async (contador: ContadorCorrelativoDoc) => {
+    if (!editingEmpresa?.id) return;
+    setResettingContadorId(contador.id);
+    setContadoresError(null);
+    try {
+      await setDoc(
+        doc(db, 'empresas', editingEmpresa.id, 'contadores', contador.id),
+        {
+          ultimoNumero: 0,
+          numeroFormateado: '0000000',
+          actualizadoEn: new Date().toISOString()
+        },
+        { merge: true }
+      );
+      setContadores((prev) =>
+        prev.map((c) =>
+          c.id === contador.id
+            ? { ...c, ultimoNumero: 0, numeroFormateado: '0000000' }
+            : c
+        )
+      );
+      setConfirmResetContadorId(null);
+      mostrarToastSolicitud(
+        'success',
+        `Contador "${contador.id}" reseteado a 0 (0000000) correctamente.`
+      );
+    } catch (err: any) {
+      console.error('Error reseteando contador correlativo:', err);
+      setContadoresError(err?.message || `No se pudo resetear el contador ${contador.id}.`);
+      mostrarToastSolicitud('error', err?.message || 'Error al resetear el contador.');
+    } finally {
+      setResettingContadorId(null);
     }
   };
 
@@ -963,8 +1240,21 @@ export const SuperAdminOnboarding: React.FC = () => {
       activo: empresa.activo,
       establecimiento: empresa.establecimiento || '001',
       puntoExpedicion: empresa.puntoExpedicion || '001',
+      nombreFantasia: empresa.nombreFantasia || '',
+      denominacionSucursal: empresa.denominacionSucursal || 'Casa Matriz',
       timbradoNumero: empresa.timbradoNumero || '',
       timbradoFecha: empresa.timbradoFecha || '',
+      tipoContribuyente:
+        empresa.tipoContribuyente !== undefined ? String(empresa.tipoContribuyente) : '1',
+      tipoTransaccion:
+        empresa.tipoTransaccion !== undefined ? String(empresa.tipoTransaccion) : '2',
+      numeroCasa: empresa.numeroCasa || '0',
+      departamento: empresa.departamento !== undefined ? String(empresa.departamento) : '',
+      departamentoDescripcion: empresa.departamentoDescripcion || '',
+      distrito: empresa.distrito !== undefined ? String(empresa.distrito) : '',
+      distritoDescripcion: empresa.distritoDescripcion || '',
+      ciudad: empresa.ciudad !== undefined ? String(empresa.ciudad) : '',
+      ciudadDescripcion: empresa.ciudadDescripcion || '',
       direccion: empresa.direccion || '',
       telefono: empresa.telefono || '',
       correo: empresa.correo || ''
@@ -1019,24 +1309,6 @@ export const SuperAdminOnboarding: React.FC = () => {
       return;
     }
 
-    if (!idCscTrim) {
-      setNotification({
-        type: 'error',
-        title: 'Campo Requerido',
-        message: 'Por favor, ingrese el Identificador de CSC (ej: 0001).'
-      });
-      return;
-    }
-
-    if (actividadesLimpias.length === 0) {
-      setNotification({
-        type: 'error',
-        title: 'Actividad Económica Requerida',
-        message: 'Seleccioná al menos un preset o agregá una Actividad Económica (código y descripción).'
-      });
-      return;
-    }
-
     // Flujo 1: Edición directa en Firestore cuando se edita una empresa existente SIN reemplazar certificado .p12
     const esEdicionSoloFirestore = Boolean(editingEmpresa && !archivoCertificado);
 
@@ -1044,27 +1316,27 @@ export const SuperAdminOnboarding: React.FC = () => {
       setLoading(true);
       try {
         const docId = editingEmpresa.id || rucTrim;
-        const updatePayload: Record<string, any> = {
+        const extraFields = buildSifenEmisorExtraFields(formState);
+        // Merge seguro: nunca sobreescribe csc, idCsc, claveCertificado, rutaCertificadoStorage ni actividadesEconomicas
+        const updatePayload: Record<string, any> = stripUndefinedFields({
           ruc: rucTrim,
           razonSocial: razonTrim,
           ambiente: formState.ambiente,
-          idCsc: idCscTrim,
           activo: formState.activo,
-          establecimiento: (formState.establecimiento || '001').trim(),
-          puntoExpedicion: (formState.puntoExpedicion || '001').trim(),
-          timbradoNumero: (formState.timbradoNumero || '').trim(),
-          timbradoFecha: (formState.timbradoFecha || '').trim(),
-          direccion: (formState.direccion || '').trim(),
-          telefono: (formState.telefono || '').trim(),
-          correo: (formState.correo || '').trim(),
-          actividadesEconomicas: actividadesLimpias,
-          updatedAt: serverTimestamp()
-        };
-        if (cscTrim) {
-          updatePayload.csc = cscTrim;
-        }
+          ...extraFields,
+          actualizadoEn: new Date().toISOString()
+        });
 
         await setDoc(doc(db, 'empresas', docId), updatePayload, { merge: true });
+
+        // Reflejar al instante en la tarjeta sin esperar latencia de red
+        const updatedNormalized = normalizeEmpresaDoc(docId, {
+          ...editingEmpresa,
+          ...updatePayload
+        });
+        setEmpresas((prev) =>
+          prev.map((emp) => (emp.id === docId ? updatedNormalized : emp))
+        );
 
         // Sincronizar automáticamente `sifenEstado` en users/{uid} vinculados por RUC
         const syncRes = await sincronizarSifenEstadoPorRuc(rucTrim, formState.ambiente);
@@ -1120,7 +1392,25 @@ export const SuperAdminOnboarding: React.FC = () => {
       return;
     }
 
-    // Flujo 2: Alta nueva o reemplazo de certificado vía olga-sifen-api + sincronización actividadesEconomicas
+    // Flujo 2: Alta nueva o reemplazo de certificado vía olga-sifen-api + merge fiscal/geográfico en Firestore
+    if (!idCscTrim) {
+      setNotification({
+        type: 'error',
+        title: 'Campo Requerido',
+        message: 'Por favor, ingrese el Identificador de CSC (ej: 0001).'
+      });
+      return;
+    }
+
+    if (actividadesLimpias.length === 0) {
+      setNotification({
+        type: 'error',
+        title: 'Actividad Económica Requerida',
+        message: 'Seleccioná al menos un preset o agregá una Actividad Económica (código y descripción).'
+      });
+      return;
+    }
+
     if (!cscTrim) {
       setNotification({
         type: 'error',
@@ -1170,13 +1460,30 @@ export const SuperAdminOnboarding: React.FC = () => {
       payload.append('activo', String(formState.activo));
       payload.append('actividadesEconomicas', JSON.stringify(actividadesLimpias));
 
-      if (formState.establecimiento?.trim()) payload.append('establecimiento', formState.establecimiento.trim());
-      if (formState.puntoExpedicion?.trim()) payload.append('puntoExpedicion', formState.puntoExpedicion.trim());
-      if (formState.timbradoNumero?.trim()) payload.append('timbradoNumero', formState.timbradoNumero.trim());
-      if (formState.timbradoFecha?.trim()) payload.append('timbradoFecha', formState.timbradoFecha.trim());
-      if (formState.direccion?.trim()) payload.append('direccion', formState.direccion.trim());
-      if (formState.telefono?.trim()) payload.append('telefono', formState.telefono.trim());
-      if (formState.correo?.trim()) payload.append('correo', formState.correo.trim());
+      const extraFields = buildSifenEmisorExtraFields(formState);
+
+      payload.append('establecimiento', extraFields.establecimiento);
+      payload.append('puntoExpedicion', extraFields.puntoExpedicion);
+      payload.append('denominacionSucursal', extraFields.denominacionSucursal);
+      payload.append('numeroCasa', extraFields.numeroCasa);
+      if (extraFields.nombreFantasia) payload.append('nombreFantasia', extraFields.nombreFantasia);
+      if (extraFields.tipoContribuyente !== undefined) {
+        payload.append('tipoContribuyente', String(extraFields.tipoContribuyente));
+      }
+      if (extraFields.tipoTransaccion !== undefined) {
+        payload.append('tipoTransaccion', String(extraFields.tipoTransaccion));
+      }
+      if (extraFields.timbradoNumero) payload.append('timbradoNumero', extraFields.timbradoNumero);
+      if (extraFields.timbradoFecha) payload.append('timbradoFecha', extraFields.timbradoFecha);
+      if (extraFields.direccion) payload.append('direccion', extraFields.direccion);
+      if (extraFields.telefono) payload.append('telefono', extraFields.telefono);
+      if (extraFields.correo) payload.append('correo', extraFields.correo);
+      if (extraFields.departamento !== undefined) payload.append('departamento', String(extraFields.departamento));
+      if (extraFields.departamentoDescripcion) payload.append('departamentoDescripcion', extraFields.departamentoDescripcion);
+      if (extraFields.distrito !== undefined) payload.append('distrito', String(extraFields.distrito));
+      if (extraFields.distritoDescripcion) payload.append('distritoDescripcion', extraFields.distritoDescripcion);
+      if (extraFields.ciudad !== undefined) payload.append('ciudad', String(extraFields.ciudad));
+      if (extraFields.ciudadDescripcion) payload.append('ciudadDescripcion', extraFields.ciudadDescripcion);
 
       payload.append('certificado', archivoCertificado);
 
@@ -1193,25 +1500,37 @@ export const SuperAdminOnboarding: React.FC = () => {
       const responseData = await response.json();
 
       if (response.ok && responseData.success) {
-        // Sincronizar actividadesEconomicas y estado activo en Firestore empresas/{ruc}
+        // Persistir inmediatamente los campos fiscales y geográficos nuevos con merge: true
+        // sin sobreescribir csc, idCsc, claveCertificado, rutaCertificadoStorage ni actividadesEconomicas
         const docId = String(responseData.inquilino?.id || responseData.inquilino?.ruc || editingEmpresa?.id || rucTrim).trim();
+        const firestoreSyncPayload = stripUndefinedFields({
+          ...extraFields,
+          actualizadoEn: new Date().toISOString()
+        });
         try {
-          await setDoc(
-            doc(db, 'empresas', docId),
-            {
-              ruc: rucTrim,
-              razonSocial: razonTrim,
-              ambiente: formState.ambiente,
-              activo: formState.activo,
-              actividadesEconomicas: actividadesLimpias,
-              ...(formState.timbradoNumero?.trim() ? { timbradoNumero: formState.timbradoNumero.trim() } : {}),
-              ...(formState.timbradoFecha?.trim() ? { timbradoFecha: formState.timbradoFecha.trim() } : {}),
-              updatedAt: serverTimestamp()
-            },
-            { merge: true }
-          );
+          await setDoc(doc(db, 'empresas', docId), firestoreSyncPayload, { merge: true });
+
+          const syncedNormalized = normalizeEmpresaDoc(docId, {
+            ...(editingEmpresa || {}),
+            ...(responseData.inquilino || {}),
+            ruc: rucTrim,
+            razonSocial: razonTrim,
+            ambiente: formState.ambiente,
+            activo: formState.activo,
+            actividadesEconomicas: actividadesLimpias,
+            ...firestoreSyncPayload
+          });
+          setEmpresas((prev) => {
+            const exists = prev.some((emp) => emp.id === docId);
+            if (exists) {
+              return prev.map((emp) => (emp.id === docId ? syncedNormalized : emp));
+            }
+            return [syncedNormalized, ...prev].sort((a, b) =>
+              a.razonSocial.localeCompare(b.razonSocial, 'es')
+            );
+          });
         } catch (syncErr) {
-          console.warn('Onboarding OK en Cloud Run, advertencia al sincronizar actividadesEconomicas en Firestore:', syncErr);
+          console.warn('Onboarding OK en Cloud Run, advertencia al sincronizar datos fiscales/geográficos en Firestore:', syncErr);
         }
 
         // Sincronizar automáticamente `sifenEstado` en el usuario vinculado por RUC
@@ -1885,9 +2204,21 @@ export const SuperAdminOnboarding: React.FC = () => {
       activo: true,
       establecimiento: sol.establecimiento || '001',
       puntoExpedicion: sol.puntoExpedicion || '001',
+      nombreFantasia: '',
+      denominacionSucursal: 'Casa Matriz',
       timbradoNumero: sol.timbradoNumero,
       timbradoFecha: sol.timbradoFecha,
+      tipoContribuyente: '1',
+      tipoTransaccion: '2',
+      numeroCasa: '0',
+      departamento: '',
+      departamentoDescripcion: '',
+      distrito: '',
+      distritoDescripcion: '',
+      ciudad: '',
+      ciudadDescripcion: '',
       direccion: sol.direccion,
+      telefono: sol.telefono || '',
       correo: sol.correo
     }));
 
@@ -2375,11 +2706,80 @@ export const SuperAdminOnboarding: React.FC = () => {
                           isEditingThis ? 'bg-blue-950/30' : 'hover:bg-slate-900/50'
                         }`}
                       >
-                        <td className="py-3 px-3 align-top max-w-[260px]">
+                        <td className="py-3 px-3 align-top max-w-[290px]">
                           <div className="font-mono font-bold text-white text-xs">{emp.ruc}</div>
                           <div className="text-slate-300 font-medium text-xs leading-snug mt-0.5 break-words">
                             {emp.razonSocial || 'Sin razón social'}
                           </div>
+                          {(emp.nombreFantasia || emp.denominacionSucursal) && (
+                            <div className="text-[10px] text-slate-400 mt-0.5 break-words">
+                              {emp.nombreFantasia ? (
+                                <span className="text-slate-300">{emp.nombreFantasia}</span>
+                              ) : null}
+                              {emp.nombreFantasia && emp.denominacionSucursal ? ' · ' : ''}
+                              <span className="font-mono text-slate-500">
+                                {emp.establecimiento}-{emp.puntoExpedicion}
+                              </span>{' '}
+                              <span>({emp.denominacionSucursal || 'Casa Matriz'})</span>
+                            </div>
+                          )}
+                          {(emp.tipoContribuyente !== undefined || emp.tipoTransaccion !== undefined) && (
+                            <div className="flex flex-wrap gap-1 mt-1.5">
+                              {emp.tipoContribuyente !== undefined && (
+                                <span
+                                  title={`tipoContribuyente: ${emp.tipoContribuyente}`}
+                                  className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/25 text-sky-300 text-[10px] font-medium"
+                                >
+                                  {emp.tipoContribuyente} · {getTipoContribuyenteLabel(emp.tipoContribuyente)}
+                                </span>
+                              )}
+                              {emp.tipoTransaccion !== undefined && (
+                                <span
+                                  title={`tipoTransaccion: ${emp.tipoTransaccion}`}
+                                  className="px-1.5 py-0.5 rounded bg-violet-500/10 border border-violet-500/25 text-violet-300 text-[10px] font-medium"
+                                >
+                                  {emp.tipoTransaccion} · {getTipoTransaccionLabel(emp.tipoTransaccion)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {(emp.telefono || emp.ciudadDescripcion || emp.departamentoDescripcion || emp.distritoDescripcion || emp.numeroCasa !== '0') && (
+                            <div className="mt-1.5 space-y-0.5 text-[10px] text-slate-400">
+                              {emp.telefono && (
+                                <div className="inline-flex items-center gap-1 mr-2">
+                                  <Phone className="w-2.5 h-2.5 text-slate-500 shrink-0" />
+                                  <span className="font-mono text-slate-300">{emp.telefono}</span>
+                                </div>
+                              )}
+                              {(emp.ciudadDescripcion || emp.distritoDescripcion || emp.departamentoDescripcion || emp.departamento !== undefined || emp.distrito !== undefined || emp.ciudad !== undefined) && (
+                                <div className="flex items-start gap-1 leading-tight">
+                                  <MapPin className="w-2.5 h-2.5 text-slate-500 shrink-0 mt-0.5" />
+                                  <span className="break-words">
+                                    {[
+                                      emp.ciudadDescripcion
+                                        ? `${emp.ciudad !== undefined ? `${emp.ciudad}-` : ''}${emp.ciudadDescripcion}`
+                                        : emp.ciudad !== undefined
+                                        ? `Ciu ${emp.ciudad}`
+                                        : '',
+                                      emp.distritoDescripcion
+                                        ? `${emp.distrito !== undefined ? `${emp.distrito}-` : ''}${emp.distritoDescripcion}`
+                                        : emp.distrito !== undefined
+                                        ? `Dist ${emp.distrito}`
+                                        : '',
+                                      emp.departamentoDescripcion
+                                        ? `${emp.departamento !== undefined ? `${emp.departamento}-` : ''}${emp.departamentoDescripcion}`
+                                        : emp.departamento !== undefined
+                                        ? `Dep ${emp.departamento}`
+                                        : ''
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                    {emp.numeroCasa ? ` · Casa Nº ${emp.numeroCasa}` : ''}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          )}
                           {emp.actividadesEconomicas.length > 0 && (
                             <div className="flex flex-wrap gap-1 mt-1.5">
                               {emp.actividadesEconomicas.map((act) => (
@@ -2554,6 +2954,15 @@ export const SuperAdminOnboarding: React.FC = () => {
                         <p className="text-xs text-slate-300 font-medium break-words mt-0.5">
                           {emp.razonSocial || 'Sin razón social'}
                         </p>
+                        {(emp.nombreFantasia || emp.denominacionSucursal) && (
+                          <p className="text-[10px] text-slate-400 mt-0.5 break-words">
+                            {emp.nombreFantasia ? `${emp.nombreFantasia} · ` : ''}
+                            <span className="font-mono text-slate-500">
+                              {emp.establecimiento}-{emp.puntoExpedicion}
+                            </span>{' '}
+                            ({emp.denominacionSucursal || 'Casa Matriz'})
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-col items-end gap-1 shrink-0">
                         {emp.ambiente === 'prod' ? (
@@ -2587,6 +2996,30 @@ export const SuperAdminOnboarding: React.FC = () => {
                         <span className="font-mono text-slate-200">{emp.timbradoFecha || '—'}</span>
                       </div>
                       <div>
+                        <span className="text-slate-500 block text-[10px]">Contribuyente</span>
+                        <span className="text-sky-300">
+                          {emp.tipoContribuyente !== undefined
+                            ? `${emp.tipoContribuyente} · ${getTipoContribuyenteLabel(emp.tipoContribuyente)}`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block text-[10px]">Transacción</span>
+                        <span className="text-violet-300">
+                          {emp.tipoTransaccion !== undefined
+                            ? `${emp.tipoTransaccion} · ${getTipoTransaccionLabel(emp.tipoTransaccion)}`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block text-[10px]">Teléfono</span>
+                        <span className="font-mono text-slate-200">{emp.telefono || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block text-[10px]">Casa Nº</span>
+                        <span className="font-mono text-slate-200">{emp.numeroCasa || '0'}</span>
+                      </div>
+                      <div>
                         <span className="text-slate-500 block text-[10px]">ID CSC</span>
                         <span className="font-mono text-slate-200">{emp.idCsc || '—'}</span>
                       </div>
@@ -2598,6 +3031,31 @@ export const SuperAdminOnboarding: React.FC = () => {
                             : 'Sin asignar'}
                         </span>
                       </div>
+                      {(emp.departamento !== undefined ||
+                        emp.departamentoDescripcion ||
+                        emp.distrito !== undefined ||
+                        emp.distritoDescripcion ||
+                        emp.ciudad !== undefined ||
+                        emp.ciudadDescripcion) && (
+                        <div className="col-span-2">
+                          <span className="text-slate-500 block text-[10px]">Ubicación SIFEN (Dep / Dist / Ciu)</span>
+                          <span className="text-slate-200 text-[10px] break-words">
+                            {[
+                              emp.departamento !== undefined || emp.departamentoDescripcion
+                                ? `Dep ${emp.departamento ?? '—'} (${emp.departamentoDescripcion || '—'})`
+                                : '',
+                              emp.distrito !== undefined || emp.distritoDescripcion
+                                ? `Dist ${emp.distrito ?? '—'} (${emp.distritoDescripcion || '—'})`
+                                : '',
+                              emp.ciudad !== undefined || emp.ciudadDescripcion
+                                ? `Ciu ${emp.ciudad ?? '—'} (${emp.ciudadDescripcion || '—'})`
+                                : ''
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        </div>
+                      )}
                       <div className="col-span-2">
                         <span className="text-slate-500 block text-[10px]">Certificado Storage</span>
                         <span className="font-mono text-[10px] text-emerald-300 break-all">
@@ -3170,99 +3628,439 @@ export const SuperAdminOnboarding: React.FC = () => {
             </div>
           </div>
 
-          {/* Campos Opcionales Desplegables */}
-          <div className="pt-1 border-t border-gray-800/60">
+          {/* Campos Fiscales, Contacto y Datos Geográficos SIFEN */}
+          <div className="pt-2 border-t border-gray-800/60">
             <button
               type="button"
               onClick={() => setMostrarCamposAvanzados(!mostrarCamposAvanzados)}
-              className="text-[11px] font-semibold text-slate-400 hover:text-slate-200 transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="text-[11px] font-semibold text-slate-300 hover:text-white transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               {mostrarCamposAvanzados ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               <span>
                 {mostrarCamposAvanzados
-                  ? 'Ocultar campos de timbrado y sucursal'
-                  : 'Configurar campos opcionales (Timbrado, Fecha Timbrado, Establecimiento, Dirección)'}
+                  ? 'Ocultar datos fiscales, contacto y ubicación SIFEN'
+                  : 'Mostrar datos fiscales, contacto y ubicación SIFEN (Timbrado, Contribuyente, Transacción, Geo)'}
               </span>
             </button>
           </div>
 
           {mostrarCamposAvanzados && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1 text-xs animate-fade-in">
-              <div>
-                <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
-                  Establecimiento
-                </label>
-                <input
-                  type="text"
-                  name="establecimiento"
-                  value={formState.establecimiento || ''}
-                  onChange={handleInputChange}
-                  className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono"
-                />
+            <div className="space-y-4 pt-1 text-xs animate-fade-in">
+              {/* Bloque 1: Timbrado, Tipo Contribuyente, Tipo Transacción y Contacto */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Nº Timbrado
+                  </label>
+                  <input
+                    type="text"
+                    name="timbradoNumero"
+                    value={formState.timbradoNumero || ''}
+                    onChange={handleInputChange}
+                    placeholder="12345678"
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Fecha Timbrado (YYYY-MM-DD)
+                  </label>
+                  <input
+                    type="date"
+                    name="timbradoFecha"
+                    value={formState.timbradoFecha || ''}
+                    onChange={handleInputChange}
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Tipo Contribuyente (SIFEN)
+                  </label>
+                  <select
+                    name="tipoContribuyente"
+                    value={formState.tipoContribuyente}
+                    onChange={handleInputChange}
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="1">1 = Persona Física</option>
+                    <option value="2">2 = Persona Jurídica</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Tipo Transacción (SIFEN)
+                  </label>
+                  <select
+                    name="tipoTransaccion"
+                    value={formState.tipoTransaccion}
+                    onChange={handleInputChange}
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="2">2 = Prestación de servicios</option>
+                    <option value="1">1 = Venta de mercadería</option>
+                    <option value="3">3 = Mixto</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Establecimiento (3 dígitos)
+                  </label>
+                  <input
+                    type="text"
+                    name="establecimiento"
+                    maxLength={3}
+                    inputMode="numeric"
+                    value={formState.establecimiento || ''}
+                    onChange={(e) =>
+                      setFormState((prev) => ({
+                        ...prev,
+                        establecimiento: e.target.value.replace(/\D/g, '').slice(0, 3)
+                      }))
+                    }
+                    placeholder="001"
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Punto Expedición (3 dígitos)
+                  </label>
+                  <input
+                    type="text"
+                    name="puntoExpedicion"
+                    maxLength={3}
+                    inputMode="numeric"
+                    value={formState.puntoExpedicion || ''}
+                    onChange={(e) =>
+                      setFormState((prev) => ({
+                        ...prev,
+                        puntoExpedicion: e.target.value.replace(/\D/g, '').slice(0, 3)
+                      }))
+                    }
+                    placeholder="001"
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Número de Casa
+                  </label>
+                  <input
+                    type="text"
+                    name="numeroCasa"
+                    value={formState.numeroCasa}
+                    onChange={handleInputChange}
+                    placeholder="0"
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Teléfono
+                  </label>
+                  <input
+                    type="text"
+                    name="telefono"
+                    value={formState.telefono || ''}
+                    onChange={handleInputChange}
+                    placeholder="0981 000 000"
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Nombre de Fantasía
+                  </label>
+                  <input
+                    type="text"
+                    name="nombreFantasia"
+                    value={formState.nombreFantasia}
+                    onChange={handleInputChange}
+                    placeholder="Ej: Estudio Notarial / Nombre comercial"
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Denominación Sucursal
+                  </label>
+                  <input
+                    type="text"
+                    name="denominacionSucursal"
+                    value={formState.denominacionSucursal}
+                    onChange={handleInputChange}
+                    placeholder="Casa Matriz"
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Dirección
+                  </label>
+                  <input
+                    type="text"
+                    name="direccion"
+                    value={formState.direccion || ''}
+                    onChange={handleInputChange}
+                    placeholder="Av. Principal 123"
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                    Correo Notificaciones
+                  </label>
+                  <input
+                    type="email"
+                    name="correo"
+                    value={formState.correo || ''}
+                    onChange={handleInputChange}
+                    placeholder="empresa@correo.com"
+                    className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
-                  Punto Expedición
-                </label>
-                <input
-                  type="text"
-                  name="puntoExpedicion"
-                  value={formState.puntoExpedicion || ''}
-                  onChange={handleInputChange}
-                  className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono"
-                />
+
+              {/* Bloque 2: Datos Geográficos SIFEN del Emisor */}
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-gray-800/90 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-blue-400" />
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                      Datos Geográficos SIFEN del Emisor
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-slate-500 font-mono">
+                    Códigos numéricos DNIT · Descripciones en MAYÚSCULAS
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                      Departamento (Cód. Numérico)
+                    </label>
+                    <input
+                      type="number"
+                      name="departamento"
+                      value={formState.departamento}
+                      onChange={handleInputChange}
+                      placeholder="Ej: 1"
+                      className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div className="lg:col-span-2">
+                    <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                      Departamento Descripción
+                    </label>
+                    <input
+                      type="text"
+                      name="departamentoDescripcion"
+                      value={formState.departamentoDescripcion}
+                      onChange={handleInputChange}
+                      placeholder="Ej: CAPITAL"
+                      className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white uppercase focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                      Distrito (Cód. Numérico)
+                    </label>
+                    <input
+                      type="number"
+                      name="distrito"
+                      value={formState.distrito}
+                      onChange={handleInputChange}
+                      placeholder="Ej: 1"
+                      className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div className="lg:col-span-2">
+                    <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                      Distrito Descripción
+                    </label>
+                    <input
+                      type="text"
+                      name="distritoDescripcion"
+                      value={formState.distritoDescripcion}
+                      onChange={handleInputChange}
+                      placeholder="Ej: ASUNCION (DISTRITO)"
+                      className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white uppercase focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                      Ciudad (Cód. Numérico)
+                    </label>
+                    <input
+                      type="number"
+                      name="ciudad"
+                      value={formState.ciudad}
+                      onChange={handleInputChange}
+                      placeholder="Ej: 1"
+                      className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div className="lg:col-span-2">
+                    <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
+                      Ciudad Descripción
+                    </label>
+                    <input
+                      type="text"
+                      name="ciudadDescripcion"
+                      value={formState.ciudadDescripcion}
+                      onChange={handleInputChange}
+                      placeholder="Ej: ASUNCION (DISTRITO)"
+                      className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white uppercase focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
-                  Nº Timbrado
-                </label>
-                <input
-                  type="text"
-                  name="timbradoNumero"
-                  value={formState.timbradoNumero || ''}
-                  onChange={handleInputChange}
-                  placeholder="12345678"
-                  className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono"
-                />
+            </div>
+          )}
+
+          {/* Bloque 3 (solo Editar / Prod): Numeración Correlativa (empresas/{ruc}/contadores) */}
+          {editingEmpresa && (
+            <div className="p-3.5 rounded-xl bg-slate-950/80 border border-amber-500/25 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Hash className="w-4 h-4 text-amber-400 shrink-0" />
+                  <div>
+                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-white">
+                      Numeración Correlativa
+                    </h3>
+                    <p className="text-[10px] text-slate-400 font-mono">
+                      empresas/{editingEmpresa.id}/contadores
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void cargarContadoresEmpresa(editingEmpresa.id)}
+                  disabled={loadingContadores}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-gray-700 text-slate-300 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingContadores ? 'animate-spin' : ''}`} />
+                  <span>Actualizar</span>
+                </button>
               </div>
-              <div>
-                <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
-                  Fecha Timbrado
-                </label>
-                <input
-                  type="date"
-                  name="timbradoFecha"
-                  value={formState.timbradoFecha || ''}
-                  onChange={handleInputChange}
-                  className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
-                  Dirección
-                </label>
-                <input
-                  type="text"
-                  name="direccion"
-                  value={formState.direccion || ''}
-                  onChange={handleInputChange}
-                  placeholder="Av. Principal 123"
-                  className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-medium text-slate-400 uppercase mb-1">
-                  Correo Notificaciones
-                </label>
-                <input
-                  type="email"
-                  name="correo"
-                  value={formState.correo || ''}
-                  onChange={handleInputChange}
-                  placeholder="empresa@correo.com"
-                  className="w-full h-9 py-1.5 px-3 text-xs bg-slate-950 border border-gray-800 rounded-lg text-white"
-                />
-              </div>
+
+              {contadoresError && (
+                <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[11px] flex items-center gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>{contadoresError}</span>
+                </div>
+              )}
+
+              {loadingContadores ? (
+                <div className="py-4 flex items-center justify-center gap-2 text-slate-400 text-[11px]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                  <span>Leyendo contadores correlativos...</span>
+                </div>
+              ) : contadores.length === 0 ? (
+                <p className="py-3 text-center text-[11px] text-slate-500 bg-black/25 rounded-lg border border-dashed border-gray-800">
+                  Sin contadores registrados en <span className="font-mono">empresas/{editingEmpresa.id}/contadores</span>.
+                </p>
+              ) : (
+                <div className="divide-y divide-gray-800/80 rounded-lg border border-gray-800/90 bg-black/30 overflow-hidden">
+                  {contadores.map((cont) => {
+                    const isConfirming = confirmResetContadorId === cont.id;
+                    const isResetting = resettingContadorId === cont.id;
+                    return (
+                      <div
+                        key={cont.id}
+                        className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1 flex-1 min-w-0">
+                          <div className="min-w-0">
+                            <span className="block text-[9px] uppercase text-slate-500">ID Contador</span>
+                            <span className="font-mono text-[11px] font-semibold text-white break-all">
+                              {cont.id}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[9px] uppercase text-slate-500">Ambiente</span>
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                cont.ambiente.toLowerCase() === 'prod'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                              }`}
+                            >
+                              {cont.ambiente}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[9px] uppercase text-slate-500">Timbrado</span>
+                            <span className="font-mono text-[11px] text-slate-200">
+                              {cont.timbradoNumero}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[9px] uppercase text-slate-500">Último Nº</span>
+                            <span className="font-mono text-[11px] font-bold text-amber-300">
+                              {cont.ultimoNumero}
+                              {cont.numeroFormateado ? (
+                                <span className="text-slate-500 font-normal ml-1">
+                                  ({cont.numeroFormateado})
+                                </span>
+                              ) : null}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-1.5 shrink-0">
+                          {isConfirming ? (
+                            <>
+                              <span className="text-[10px] text-amber-200 font-medium mr-1">
+                                ¿Resetear a 0?
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isResetting}
+                                onClick={() => void handleResetearContador(cont)}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {isResetting ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="w-3 h-3" />
+                                )}
+                                <span>Confirmar</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isResetting}
+                                onClick={() => setConfirmResetContadorId(null)}
+                                className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-gray-700 text-slate-300 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                Cancelar
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isResetting}
+                              onClick={() => setConfirmResetContadorId(cont.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                              title="Reiniciar ultimoNumero a 0 y numeroFormateado a 0000000"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Resetear a 0</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
