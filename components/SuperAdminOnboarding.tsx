@@ -108,8 +108,45 @@ interface ContadorCorrelativoDoc {
   id: string;
   ambiente: string;
   timbradoNumero: string;
+  establecimiento: string;
+  puntoExpedicion: string;
   ultimoNumero: number;
   numeroFormateado: string;
+}
+
+function parseContadorCorrelativoDoc(
+  docId: string,
+  data: Record<string, any>,
+  fallbackEst = '001',
+  fallbackPun = '001'
+): ContadorCorrelativoDoc {
+  const parts = docId.split('_');
+  const idAmb = parts[0] && /^(prod|test)$/i.test(parts[0]) ? parts[0].toLowerCase() : '';
+  const idTimbrado = parts.length >= 2 && /^\d+$/.test(parts[1]) ? parts[1] : '';
+  const idEst = parts.length >= 3 && /^\d{1,3}$/.test(parts[2]) ? parts[2] : '';
+  const idPun = parts.length >= 4 && /^\d{1,3}$/.test(parts[3]) ? parts[3] : '';
+
+  const parsedUltimo = parseOptionalNumber(data.ultimoNumero);
+  const ultimoNumero =
+    parsedUltimo !== undefined && parsedUltimo >= 0 ? Math.floor(parsedUltimo) : 0;
+
+  return {
+    id: docId,
+    ambiente: String(data.ambiente ?? idAmb ?? '').trim() || '—',
+    timbradoNumero:
+      String(data.timbradoNumero ?? data.timbrado ?? idTimbrado ?? '').trim() || '—',
+    establecimiento: normalizeThreeDigitCode(
+      String(data.establecimiento ?? idEst ?? fallbackEst),
+      '001'
+    ),
+    puntoExpedicion: normalizeThreeDigitCode(
+      String(data.puntoExpedicion ?? idPun ?? fallbackPun),
+      '001'
+    ),
+    ultimoNumero,
+    numeroFormateado:
+      String(data.numeroFormateado ?? '').trim() || String(ultimoNumero).padStart(7, '0')
+  };
 }
 
 interface UsuarioResumen {
@@ -634,10 +671,16 @@ export const SuperAdminOnboarding: React.FC = () => {
 
   // Numeración Correlativa (empresas/{ruc}/contadores)
   const [contadores, setContadores] = useState<ContadorCorrelativoDoc[]>([]);
+  const [contadorDrafts, setContadorDrafts] = useState<Record<string, string>>({});
   const [loadingContadores, setLoadingContadores] = useState(false);
   const [contadoresError, setContadoresError] = useState<string | null>(null);
-  const [confirmResetContadorId, setConfirmResetContadorId] = useState<string | null>(null);
-  const [resettingContadorId, setResettingContadorId] = useState<string | null>(null);
+  const [contadorConfirmAction, setContadorConfirmAction] = useState<{
+    contadorId: string;
+    mode: 'save' | 'reset';
+    targetValue: number;
+  } | null>(null);
+  const [savingContadorId, setSavingContadorId] = useState<string | null>(null);
+  const [initializingContador, setInitializingContador] = useState(false);
 
   const [archivoCertificado, setArchivoCertificado] = useState<File | null>(null);
   const [mostrarClaveCertificado, setMostrarClaveCertificado] = useState(false);
@@ -1069,8 +1112,9 @@ export const SuperAdminOnboarding: React.FC = () => {
   const resetFormulario = (mantenerLlaveMaestra = true) => {
     setEditingEmpresa(null);
     setContadores([]);
+    setContadorDrafts({});
     setContadoresError(null);
-    setConfirmResetContadorId(null);
+    setContadorConfirmAction(null);
     setFormState((prev) => ({
       ruc: '',
       razonSocial: '',
@@ -1111,32 +1155,34 @@ export const SuperAdminOnboarding: React.FC = () => {
   };
 
   // Cargar subcolección empresas/{ruc}/contadores al editar una empresa
-  const cargarContadoresEmpresa = async (empresaDocId: string) => {
+  const cargarContadoresEmpresa = async (
+    empresaDocId: string,
+    fallbackEst = editingEmpresa?.establecimiento || '001',
+    fallbackPun = editingEmpresa?.puntoExpedicion || '001'
+  ) => {
     const cleanId = empresaDocId.trim();
     if (!cleanId || !authReady) {
       setContadores([]);
+      setContadorDrafts({});
       return;
     }
     setLoadingContadores(true);
     setContadoresError(null);
-    setConfirmResetContadorId(null);
+    setContadorConfirmAction(null);
     try {
       const snap = await getDocs(
         query(collection(db, 'empresas', cleanId, 'contadores'), limit(50))
       );
-      const list: ContadorCorrelativoDoc[] = snap.docs.map((d) => {
-        const data = d.data() || {};
-        const parsedUltimo = parseOptionalNumber(data.ultimoNumero);
-        return {
-          id: d.id,
-          ambiente: String(data.ambiente ?? '').trim() || '—',
-          timbradoNumero: String(data.timbradoNumero ?? data.timbrado ?? '').trim() || '—',
-          ultimoNumero: parsedUltimo !== undefined ? parsedUltimo : 0,
-          numeroFormateado: String(data.numeroFormateado ?? '').trim()
-        };
-      });
+      const list: ContadorCorrelativoDoc[] = snap.docs.map((d) =>
+        parseContadorCorrelativoDoc(d.id, d.data() || {}, fallbackEst, fallbackPun)
+      );
       list.sort((a, b) => a.id.localeCompare(b.id, 'es'));
+      const drafts: Record<string, string> = {};
+      for (const c of list) {
+        drafts[c.id] = String(c.ultimoNumero);
+      }
       setContadores(list);
+      setContadorDrafts(drafts);
     } catch (err: any) {
       console.error('Error cargando contadores correlativos:', err);
       setContadoresError(err?.message || 'No se pudieron leer los contadores de esta empresa.');
@@ -1146,36 +1192,36 @@ export const SuperAdminOnboarding: React.FC = () => {
   };
 
   const editingEmpresaId = editingEmpresa?.id || '';
+  const editingEmpresaEst = editingEmpresa?.establecimiento || '001';
+  const editingEmpresaPun = editingEmpresa?.puntoExpedicion || '001';
   useEffect(() => {
     if (!editingEmpresaId || !authReady) {
       setContadores([]);
+      setContadorDrafts({});
       setContadoresError(null);
-      setConfirmResetContadorId(null);
+      setContadorConfirmAction(null);
       return;
     }
     let active = true;
     const load = async () => {
       setLoadingContadores(true);
       setContadoresError(null);
-      setConfirmResetContadorId(null);
+      setContadorConfirmAction(null);
       try {
         const snap = await getDocs(
           query(collection(db, 'empresas', editingEmpresaId, 'contadores'), limit(50))
         );
         if (!active) return;
-        const list: ContadorCorrelativoDoc[] = snap.docs.map((d) => {
-          const data = d.data() || {};
-          const parsedUltimo = parseOptionalNumber(data.ultimoNumero);
-          return {
-            id: d.id,
-            ambiente: String(data.ambiente ?? '').trim() || '—',
-            timbradoNumero: String(data.timbradoNumero ?? data.timbrado ?? '').trim() || '—',
-            ultimoNumero: parsedUltimo !== undefined ? parsedUltimo : 0,
-            numeroFormateado: String(data.numeroFormateado ?? '').trim()
-          };
-        });
+        const list: ContadorCorrelativoDoc[] = snap.docs.map((d) =>
+          parseContadorCorrelativoDoc(d.id, d.data() || {}, editingEmpresaEst, editingEmpresaPun)
+        );
         list.sort((a, b) => a.id.localeCompare(b.id, 'es'));
+        const drafts: Record<string, string> = {};
+        for (const c of list) {
+          drafts[c.id] = String(c.ultimoNumero);
+        }
         setContadores(list);
+        setContadorDrafts(drafts);
       } catch (err: any) {
         if (!active) return;
         console.error('Error cargando contadores correlativos:', err);
@@ -1188,40 +1234,116 @@ export const SuperAdminOnboarding: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [editingEmpresaId, authReady]);
+  }, [editingEmpresaId, editingEmpresaEst, editingEmpresaPun, authReady]);
 
-  const handleResetearContador = async (contador: ContadorCorrelativoDoc) => {
+  const solicitarGuardarContador = (contador: ContadorCorrelativoDoc) => {
+    const rawDraft = (contadorDrafts[contador.id] ?? String(contador.ultimoNumero)).trim();
+    if (rawDraft === '' || !/^\d+$/.test(rawDraft)) {
+      setContadoresError('Ingresá un número entero válido mayor o igual a 0.');
+      return;
+    }
+    const parsed = Number(rawDraft);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      setContadoresError('El último número debe ser un entero mayor o igual a 0.');
+      return;
+    }
+    setContadoresError(null);
+    setContadorConfirmAction({
+      contadorId: contador.id,
+      mode: 'save',
+      targetValue: parsed
+    });
+  };
+
+  const handleConfirmarActualizacionContador = async (
+    contador: ContadorCorrelativoDoc,
+    targetValue: number,
+    mode: 'save' | 'reset'
+  ) => {
     if (!editingEmpresa?.id) return;
-    setResettingContadorId(contador.id);
+    const safeInt = Number.isInteger(targetValue) && targetValue >= 0 ? targetValue : 0;
+    const numeroFormateado = String(safeInt).padStart(7, '0');
+    setSavingContadorId(contador.id);
     setContadoresError(null);
     try {
       await setDoc(
         doc(db, 'empresas', editingEmpresa.id, 'contadores', contador.id),
         {
+          ultimoNumero: safeInt,
+          numeroFormateado,
+          actualizadoEn: new Date().toISOString()
+        },
+        { merge: true }
+      );
+      setContadorConfirmAction(null);
+      await cargarContadoresEmpresa(editingEmpresa.id);
+      const proxima = `${contador.establecimiento}-${contador.puntoExpedicion}-${String(
+        safeInt + 1
+      ).padStart(7, '0')}`;
+      mostrarToastSolicitud(
+        'success',
+        mode === 'reset'
+          ? `Contador "${contador.id}" reseteado a 0 · Próxima factura: ${proxima}`
+          : `Contador "${contador.id}" actualizado a ${safeInt} · Próxima factura: ${proxima}`
+      );
+    } catch (err: any) {
+      console.error('Error actualizando contador correlativo:', err);
+      setContadoresError(err?.message || `No se pudo actualizar el contador ${contador.id}.`);
+      mostrarToastSolicitud('error', err?.message || 'Error al actualizar el contador.');
+    } finally {
+      setSavingContadorId(null);
+    }
+  };
+
+  const handleInicializarContadorActual = async () => {
+    if (!editingEmpresa?.id) return;
+    const ambiente = formState.ambiente || editingEmpresa.ambiente || 'test';
+    const timbradoNumero = (formState.timbradoNumero || editingEmpresa.timbradoNumero || '').trim();
+    const establecimiento = normalizeThreeDigitCode(
+      formState.establecimiento || editingEmpresa.establecimiento,
+      '001'
+    );
+    const puntoExpedicion = normalizeThreeDigitCode(
+      formState.puntoExpedicion || editingEmpresa.puntoExpedicion,
+      '001'
+    );
+
+    if (!timbradoNumero) {
+      setContadoresError(
+        'Completá el Nº de Timbrado en el formulario antes de inicializar el contador actual.'
+      );
+      return;
+    }
+
+    const docId = `${ambiente}_${timbradoNumero}_${establecimiento}_${puntoExpedicion}_tipo1`;
+    setInitializingContador(true);
+    setContadoresError(null);
+    try {
+      await setDoc(
+        doc(db, 'empresas', editingEmpresa.id, 'contadores', docId),
+        {
+          ambiente,
+          timbradoNumero,
+          establecimiento,
+          puntoExpedicion,
+          tipoDocumento: 1,
           ultimoNumero: 0,
           numeroFormateado: '0000000',
           actualizadoEn: new Date().toISOString()
         },
         { merge: true }
       );
-      setContadores((prev) =>
-        prev.map((c) =>
-          c.id === contador.id
-            ? { ...c, ultimoNumero: 0, numeroFormateado: '0000000' }
-            : c
-        )
-      );
-      setConfirmResetContadorId(null);
+      await cargarContadoresEmpresa(editingEmpresa.id);
       mostrarToastSolicitud(
         'success',
-        `Contador "${contador.id}" reseteado a 0 (0000000) correctamente.`
+        `Contador "${docId}" inicializado en 0 · Próxima factura: ${establecimiento}-${puntoExpedicion}-0000001`
       );
     } catch (err: any) {
-      console.error('Error reseteando contador correlativo:', err);
-      setContadoresError(err?.message || `No se pudo resetear el contador ${contador.id}.`);
-      mostrarToastSolicitud('error', err?.message || 'Error al resetear el contador.');
+      console.error('Error inicializando contador correlativo:', err);
+      setContadoresError(err?.message || 'No se pudo inicializar el contador en Firestore.');
+      mostrarToastSolicitud('error', err?.message || 'Error al inicializar el contador.');
     } finally {
-      setResettingContadorId(null);
+      setInitializingContador(false);
     }
   };
 
@@ -3925,7 +4047,7 @@ export const SuperAdminOnboarding: React.FC = () => {
             </div>
           )}
 
-          {/* Bloque 3 (solo Editar / Prod): Numeración Correlativa (empresas/{ruc}/contadores) */}
+          {/* Bloque 3 (solo Editar / Prod): Numeración Correlativa (Contadores SIFEN) */}
           {editingEmpresa && (
             <div className="p-3.5 rounded-xl bg-slate-950/80 border border-amber-500/25 space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3933,7 +4055,7 @@ export const SuperAdminOnboarding: React.FC = () => {
                   <Hash className="w-4 h-4 text-amber-400 shrink-0" />
                   <div>
                     <h3 className="text-[11px] font-bold uppercase tracking-wider text-white">
-                      Numeración Correlativa
+                      Numeración Correlativa (Contadores SIFEN)
                     </h3>
                     <p className="text-[10px] text-slate-400 font-mono">
                       empresas/{editingEmpresa.id}/contadores
@@ -3964,98 +4086,226 @@ export const SuperAdminOnboarding: React.FC = () => {
                   <span>Leyendo contadores correlativos...</span>
                 </div>
               ) : contadores.length === 0 ? (
-                <p className="py-3 text-center text-[11px] text-slate-500 bg-black/25 rounded-lg border border-dashed border-gray-800">
-                  Sin contadores registrados en <span className="font-mono">empresas/{editingEmpresa.id}/contadores</span>.
-                </p>
+                <div className="py-3.5 px-3 text-center space-y-2.5 bg-black/25 rounded-lg border border-dashed border-gray-800">
+                  <p className="text-[11px] text-slate-400">
+                    Aún no hay contadores registrados; se crean automáticamente al emitir o podés inicializar uno abajo.
+                  </p>
+                  <div className="flex flex-col items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={initializingContador}
+                      onClick={() => void handleInicializarContadorActual()}
+                      className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/35 text-blue-200 font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      {initializingContador ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5" />
+                      )}
+                      <span>Inicializar contador actual</span>
+                    </button>
+                    <span className="text-[10px] font-mono text-slate-500">
+                      {`${formState.ambiente || editingEmpresa.ambiente}_${
+                        (formState.timbradoNumero || editingEmpresa.timbradoNumero || 'TIMBRADO').trim() ||
+                        'TIMBRADO'
+                      }_${normalizeThreeDigitCode(
+                        formState.establecimiento || editingEmpresa.establecimiento,
+                        '001'
+                      )}_${normalizeThreeDigitCode(
+                        formState.puntoExpedicion || editingEmpresa.puntoExpedicion,
+                        '001'
+                      )}_tipo1`}
+                    </span>
+                  </div>
+                </div>
               ) : (
                 <div className="divide-y divide-gray-800/80 rounded-lg border border-gray-800/90 bg-black/30 overflow-hidden">
                   {contadores.map((cont) => {
-                    const isConfirming = confirmResetContadorId === cont.id;
-                    const isResetting = resettingContadorId === cont.id;
-                    return (
-                      <div
-                        key={cont.id}
-                        className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                      >
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1 flex-1 min-w-0">
-                          <div className="min-w-0">
-                            <span className="block text-[9px] uppercase text-slate-500">ID Contador</span>
-                            <span className="font-mono text-[11px] font-semibold text-white break-all">
-                              {cont.id}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="block text-[9px] uppercase text-slate-500">Ambiente</span>
-                            <span
-                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                cont.ambiente.toLowerCase() === 'prod'
-                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                              }`}
-                            >
-                              {cont.ambiente}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="block text-[9px] uppercase text-slate-500">Timbrado</span>
-                            <span className="font-mono text-[11px] text-slate-200">
-                              {cont.timbradoNumero}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="block text-[9px] uppercase text-slate-500">Último Nº</span>
-                            <span className="font-mono text-[11px] font-bold text-amber-300">
-                              {cont.ultimoNumero}
-                              {cont.numeroFormateado ? (
-                                <span className="text-slate-500 font-normal ml-1">
-                                  ({cont.numeroFormateado})
-                                </span>
-                              ) : null}
-                            </span>
-                          </div>
-                        </div>
+                    const draftRaw = contadorDrafts[cont.id] ?? String(cont.ultimoNumero);
+                    const draftInt =
+                      draftRaw.trim() !== '' && /^\d+$/.test(draftRaw.trim())
+                        ? Number(draftRaw.trim())
+                        : cont.ultimoNumero;
+                    const proximaPreview = `${cont.establecimiento}-${cont.puntoExpedicion}-${String(
+                      draftInt + 1
+                    ).padStart(7, '0')}`;
+                    const isSaving = savingContadorId === cont.id;
+                    const activeConfirm =
+                      contadorConfirmAction?.contadorId === cont.id ? contadorConfirmAction : null;
+                    const confirmNextPreview = activeConfirm
+                      ? `${cont.establecimiento}-${cont.puntoExpedicion}-${String(
+                          activeConfirm.targetValue + 1
+                        ).padStart(7, '0')}`
+                      : '';
+                    const isProdBadge = cont.ambiente.toLowerCase() === 'prod';
 
-                        <div className="flex items-center justify-end gap-1.5 shrink-0">
-                          {isConfirming ? (
-                            <>
-                              <span className="text-[10px] text-amber-200 font-medium mr-1">
-                                ¿Resetear a 0?
+                    return (
+                      <div key={cont.id} className="p-3 space-y-2.5">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                          {/* Info compacta del contador */}
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                  isProdBadge
+                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
+                                    : 'bg-amber-500/15 text-amber-300 border border-amber-500/35'
+                                }`}
+                              >
+                                {isProdBadge ? 'PROD' : cont.ambiente.toUpperCase()}
                               </span>
-                              <button
-                                type="button"
-                                disabled={isResetting}
-                                onClick={() => void handleResetearContador(cont)}
-                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              <span className="font-mono text-[11px] font-semibold text-white break-all">
+                                {cont.id}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
+                              <span>
+                                Timbrado:{' '}
+                                <strong className="font-mono text-slate-200">
+                                  {cont.timbradoNumero}
+                                </strong>
+                              </span>
+                              <span>
+                                Est-Pun:{' '}
+                                <strong className="font-mono text-slate-200">
+                                  {cont.establecimiento}-{cont.puntoExpedicion}
+                                </strong>
+                              </span>
+                              <span className="text-emerald-300/95">
+                                Próxima factura:{' '}
+                                <strong className="font-mono text-emerald-300">
+                                  {proximaPreview}
+                                </strong>
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Input editable + Guardar Nº + Resetear a 0 */}
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-1.5">
+                              <label
+                                htmlFor={`contador-input-${cont.id}`}
+                                className="text-[10px] uppercase text-slate-400 font-medium"
                               >
-                                {isResetting ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <RotateCcw className="w-3 h-3" />
-                                )}
-                                <span>Confirmar</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isResetting}
-                                onClick={() => setConfirmResetContadorId(null)}
-                                className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-gray-700 text-slate-300 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                              >
-                                Cancelar
-                              </button>
-                            </>
-                          ) : (
+                                Último Nº
+                              </label>
+                              <input
+                                id={`contador-input-${cont.id}`}
+                                type="number"
+                                min={0}
+                                step={1}
+                                value={draftRaw}
+                                disabled={isSaving}
+                                onChange={(e) => {
+                                  const cleaned = e.target.value.replace(/[^\d]/g, '');
+                                  setContadorDrafts((prev) => ({
+                                    ...prev,
+                                    [cont.id]: cleaned
+                                  }));
+                                  if (contadorConfirmAction?.contadorId === cont.id) {
+                                    setContadorConfirmAction(null);
+                                  }
+                                }}
+                                className="w-24 h-8 px-2.5 text-xs bg-slate-950 border border-gray-700 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                              />
+                            </div>
+
                             <button
                               type="button"
-                              disabled={isResetting}
-                              onClick={() => setConfirmResetContadorId(cont.id)}
-                              className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                              disabled={isSaving}
+                              onClick={() => solicitarGuardarContador(cont)}
+                              className="h-8 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/35 text-blue-200 font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                              title="Guardar el último número correlativo en Firestore"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Guardar Nº</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => {
+                                setContadoresError(null);
+                                setContadorConfirmAction({
+                                  contadorId: cont.id,
+                                  mode: 'reset',
+                                  targetValue: 0
+                                });
+                              }}
+                              className="h-8 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
                               title="Reiniciar ultimoNumero a 0 y numeroFormateado a 0000000"
                             >
                               <RotateCcw className="w-3 h-3" />
                               <span>Resetear a 0</span>
                             </button>
-                          )}
+                          </div>
                         </div>
+
+                        {/* Confirmación breve inline indicando próxima factura a emitir */}
+                        {activeConfirm && (
+                          <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                            <div className="text-amber-100 leading-snug">
+                              {activeConfirm.mode === 'reset' ? (
+                                <>
+                                  ¿Confirmás <strong>resetear a 0</strong> el contador{' '}
+                                  <span className="font-mono text-white">{cont.id}</span>? Próxima factura a emitir:{' '}
+                                  <strong className="font-mono text-emerald-300">
+                                    {confirmNextPreview}
+                                  </strong>
+                                  .
+                                </>
+                              ) : (
+                                <>
+                                  ¿Guardar <strong>Último Nº = {activeConfirm.targetValue}</strong> (
+                                  <span className="font-mono">
+                                    {String(activeConfirm.targetValue).padStart(7, '0')}
+                                  </span>
+                                  )? Próxima factura a emitir:{' '}
+                                  <strong className="font-mono text-emerald-300">
+                                    {confirmNextPreview}
+                                  </strong>
+                                  .
+                                </>
+                              )}
+                            </div>
+                            <div className="flex items-center justify-end gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() =>
+                                  void handleConfirmarActualizacionContador(
+                                    cont,
+                                    activeConfirm.targetValue,
+                                    activeConfirm.mode
+                                  )
+                                }
+                                className={`px-2.5 py-1.5 rounded-lg text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                                  activeConfirm.mode === 'reset'
+                                    ? 'bg-rose-600 hover:bg-rose-500'
+                                    : 'bg-emerald-600 hover:bg-emerald-500'
+                                }`}
+                              >
+                                {isSaving ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Check className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {activeConfirm.mode === 'reset' ? 'Sí, resetear a 0' : 'Sí, guardar Nº'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => setContadorConfirmAction(null)}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-gray-700 text-slate-300 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
