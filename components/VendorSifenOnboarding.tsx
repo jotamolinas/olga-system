@@ -20,7 +20,10 @@ import {
   Save,
   Clock,
   Lock,
-  MessageCircle
+  MessageCircle,
+  ChevronDown,
+  ChevronUp,
+  ClipboardList
 } from 'lucide-react';
 import { signInAnonymously } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
@@ -45,6 +48,7 @@ type HelpFieldKey =
 
 interface HelpEntry {
   title: string;
+  tipRapido: string;
   queEs: string;
   dondeConseguirlo: string;
   ejemplo?: string;
@@ -53,49 +57,63 @@ interface HelpEntry {
 
 const HELP_CONTENT: Record<HelpFieldKey, HelpEntry> = {
   ruc: {
-    title: 'RUC con DV',
+    title: 'RUC y Razón Social',
+    tipRapido:
+      'Copialo tal cual de la constancia de RUC (ej. 3917833-1). Pedí foto o PDF de la constancia para validación técnica.',
     queEs: 'El número de identificación fiscal del cliente con su dígito verificador.',
-    dondeConseguirlo: 'Pedile al cliente o a su contador su constancia o captura de Marangatu.',
-    ejemplo: '3917833-1.',
+    dondeConseguirlo:
+      'Copialo tal cual de la constancia de RUC (ej. 3917833-1). Pedí foto o PDF de la constancia para validación técnica.',
+    ejemplo: '3917833-1',
     whatsappText:
-      'Hola! Para activar tu facturación electrónica (SIFEN), ¿me pasás por favor el RUC con dígito verificador (DV)? Podés enviarme la constancia o una captura de Marangatu (ej: 3917833-1). ¡Gracias!'
+      'Hola! Para activar tu facturación electrónica (SIFEN), ¿me pasás por favor foto o PDF de tu constancia de RUC (donde figura el RUC con DV, ej. 3917833-1, y la Razón Social exacta)? ¡Gracias!'
   },
   razonSocial: {
-    title: 'Razón Social',
+    title: 'RUC y Razón Social',
+    tipRapido:
+      'Copialo tal cual de la constancia de RUC (ej. 3917833-1). Pedí foto o PDF de la constancia para validación técnica.',
     queEs: 'El nombre legal exacto registrado ante la DNIT.',
-    dondeConseguirlo: 'Copialo tal cual figura en el perfil de Marangatu (sin abreviaturas inventadas).',
-    ejemplo: 'MARTINEZ VARELA RICARDO GABRIEL.',
+    dondeConseguirlo:
+      'Copialo tal cual de la constancia de RUC (sin abreviaturas inventadas). Pedí foto o PDF de la constancia para validación técnica.',
+    ejemplo: 'MARTINEZ VARELA RICARDO GABRIEL',
     whatsappText:
-      'Hola! ¿Me confirmás la Razón Social exacta tal cual figura en el perfil de Marangatu ante la DNIT (sin abreviaturas)? Ej: MARTINEZ VARELA RICARDO GABRIEL. ¡Gracias!'
+      'Hola! ¿Me pasás foto o PDF de la constancia de RUC para verificar tu Razón Social exacta tal cual figura ante la DNIT (sin abreviaturas)? ¡Gracias!'
   },
   actividadEconomica: {
-    title: 'Actividad Económica (selector con presets + manual)',
+    title: 'Actividad económica',
+    tipRapido: 'Código de la constancia de RUC (ej. 69108 para notarías).',
     queEs: 'El rubro principal con el que factura el cliente (si no coincide, SIFEN rechaza el envío).',
     dondeConseguirlo:
-      'En Marangatu, entrá al perfil del contribuyente -> Actividades Económicas (no busques "Constancia" adentro). Pedí captura si no tenés acceso.',
+      'Código de la constancia de RUC (ej. 69108 para notarías). También visible en Marangatu → Perfil del contribuyente → Actividades Económicas.',
     ejemplo: '69108 (Actividades notariales); secundaria opcional 74909.',
     whatsappText:
-      'Hola! Para configurar SIFEN necesito el código y nombre de la Actividad Económica principal (y secundaria si tiene). En Marangatu se ve en Perfil del contribuyente -> Actividades Económicas (por favor enviame una captura de esa pantalla). Ej: 69108 (Actividades notariales). ¡Gracias!'
+      'Hola! Para configurar SIFEN necesito el código y nombre de la Actividad Económica que figura en tu constancia de RUC (ej: 69108 para notarías). Si podés enviarme foto o PDF de la constancia, mejor. ¡Gracias!'
   },
   establecimientoPunto: {
-    title: 'Establecimiento y Punto de Expedición',
+    title: 'Establecimiento / Punto de Expedición',
+    tipRapido:
+      'En Marangatu: Facturación y Timbrado → Solicitudes → Documentos Electrónicos → Administración de establecimientos y puntos de expedición (habitualmente 001 / 001).',
     queEs: 'El código de sucursal y de caja/punto desde donde se emiten los comprobantes.',
-    dondeConseguirlo: 'Consultalo con el contador o en la configuración de timbrado del cliente.',
-    ejemplo: '001 y 001.',
+    dondeConseguirlo:
+      'En Marangatu: Facturación y Timbrado → Solicitudes → Documentos Electrónicos → Administración de establecimientos y puntos de expedición (habitualmente 001 / 001).',
+    ejemplo: '001 / 001',
     whatsappText:
-      'Hola! ¿Me confirmás el código de Establecimiento y Punto de Expedición habilitados en el timbrado electrónico (ej: 001 y 001)? ¡Gracias!'
+      'Hola! ¿Me confirmás tu Establecimiento y Punto de Expedición electrónicos? En Marangatu se ven en Facturación y Timbrado → Solicitudes → Documentos Electrónicos → Administración de establecimientos y puntos de expedición (habitualmente 001 / 001). ¡Gracias!'
   },
   timbrado: {
-    title: 'Nº de Timbrado y Fecha de Inicio',
-    queEs: 'El número de autorización del talonario electrónico y el día en que arrancó su vigencia.',
+    title: 'Nº de Timbrado y Vigencia',
+    tipRapido:
+      '8 dígitos sin guion. Buscalo en Generar timbrado facturador electrónico o en avisos de Marandú (formato AAAA-MM-DD).',
+    queEs: 'El número de autorización del talonario electrónico y la fecha de inicio de su vigencia.',
     dondeConseguirlo:
-      'En Marangatu -> Buzón Marandu -> Comunicaciones ("SOLICITUD HABILITACIÓN COMO FACTURADOR ELECTRÓNICO") o consultando con el gestor.',
-    ejemplo: '03917833 y 02/12/2026.',
+      '8 dígitos sin guion. Buscalo en Generar timbrado facturador electrónico o en avisos de Marandú (formato AAAA-MM-DD).',
+    ejemplo: '03917833 · 2026-12-02 (AAAA-MM-DD)',
     whatsappText:
-      'Hola! ¿Me pasás por favor el Nº de Timbrado electrónico y su Fecha de Inicio de vigencia? Lo encontrás en Marangatu -> Buzón Marandu -> Comunicaciones ("SOLICITUD HABILITACIÓN COMO FACTURADOR ELECTRÓNICO"). Ej: 03917833 y 02/12/2026. ¡Gracias!'
+      'Hola! ¿Me pasás por favor el Nº de Timbrado electrónico (8 dígitos sin guion) y su fecha de inicio de vigencia (AAAA-MM-DD)? Lo encontrás en Marangatu → Generar timbrado facturador electrónico o en los avisos del buzón Marandú. ¡Gracias!'
   },
   ambiente: {
     title: 'Ambiente (Test o Producción)',
+    tipRapido:
+      'Elegí Test si todavía está en etapa de homologación o Producción si ya aprobó pruebas y tiene habilitación fiscal real.',
     queEs: 'Indica si es etapa de pruebas (simulacro) o facturación fiscal real.',
     dondeConseguirlo:
       'Si todavía está homologando, elegí Test; si ya aprobó pruebas y tiene habilitación activa, Producción.',
@@ -104,29 +122,71 @@ const HELP_CONTENT: Record<HelpFieldKey, HelpEntry> = {
   },
   csc: {
     title: 'ID CSC y Código CSC',
+    tipRapido:
+      'En Solicitud y obtención del CSC / buzón Marandú. No pongas el número de acuse/solicitud como ID CSC (suele ser 0001); verificá que el CSC no esté cortado.',
     queEs: 'La clave secreta que valida el QR de la factura electrónica junto con su ID.',
     dondeConseguirlo:
-      'En Test usá los CSC genéricos de la comunicación de habilitación; en Producción pedí al contador/gestor el CSC generado tras aprobar la homologación.',
-    ejemplo: 'ID 0001.',
+      'En Solicitud y obtención del CSC / buzón Marandú. No pongas el número de acuse/solicitud como ID CSC (suele ser 0001); verificá que el CSC no esté cortado.',
+    ejemplo: 'ID CSC: 0001 (NO el número de acuse/solicitud)',
     whatsappText:
-      'Hola! ¿Me pasás por favor el ID CSC (ej: 0001) y el Código CSC de SIFEN? Si es Test figura en la comunicación de habilitación; si ya está en Producción es el CSC generado al aprobar la homologación. ¡Gracias!'
+      'Hola! ¿Me pasás por favor el ID CSC (suele ser 0001, no el número de acuse/solicitud) y el Código CSC completo? Lo encontrás en Marangatu → Solicitud y obtención del CSC o en el buzón Marandú. Verificá que el código no esté cortado. ¡Gracias!'
   },
   certificado: {
-    title: 'Archivo de Certificado (.p12 / .pfx) y Contraseña',
-    queEs: 'El "DNI digital" con el que se firman los documentos y su clave real de apertura.',
+    title: 'Certificado (.p12) y Clave',
+    tipRapido:
+      'Archivo vigente del prestador (ej. CODE100) y su contraseña. Revisá también Descargas y Spam si el cliente aún no lo ubicó.',
+    queEs: 'El archivo digital (.p12 / .pfx) con el que se firman los documentos y su contraseña real de apertura.',
     dondeConseguirlo:
-      'Pedilo al gestor/CODE100 o al cliente. Antes de enviar, probá abrirlo en tu PC: no sirve el PIN de 4 dígitos de Marangatu ni claves de emisión si no abren el archivo.',
+      'Archivo vigente del prestador (ej. CODE100) y su contraseña. Revisá también Descargas y Spam si el cliente aún no lo ubicó. Antes de enviar, probá abrirlo con su clave (no sirve el PIN de 4 dígitos de Marangatu).',
     whatsappText:
-      'Hola! Para firmar las facturas electrónicas en SIFEN necesito el archivo del certificado digital (.p12 o .pfx) junto con su contraseña real de apertura (no el PIN de 4 dígitos de Marangatu). ¿Me lo podrías enviar por favor? ¡Gracias!'
+      'Hola! Para firmar las facturas electrónicas en SIFEN necesito el archivo vigente del certificado digital (.p12 o .pfx, ej. de CODE100) junto con su contraseña real de apertura. Si no lo encontrás a mano, revisá también tu carpeta de Descargas o la bandeja de Spam. ¡Gracias!'
   },
   contactoDireccion: {
     title: 'Correo de Notificaciones y Dirección',
+    tipRapido: 'Correo de contacto del estudio/empresa y la dirección física comercial del emisor.',
     queEs: 'El correo de contacto del estudio/empresa y la dirección física del local.',
-    dondeConseguirlo: 'Pedilos al cliente o copialos de su ficha de contacto actual.',
+    dondeConseguirlo: 'Pedilos al cliente o copialos de su constancia de RUC / ficha de contacto actual.',
     whatsappText:
       'Hola! Para completar los datos fiscales del emisor en SIFEN, ¿me confirmás el correo electrónico de notificaciones y la dirección física del estudio/empresa? ¡Gracias!'
   }
 };
+
+const CHECKLIST_PREVIA_CLIENTE: Array<{ titulo: string; detalle: string }> = [
+  {
+    titulo: 'Constancia de RUC (foto o PDF)',
+    detalle: 'Para copiar tal cual el RUC con DV (ej. 3917833-1), la Razón Social y el código de Actividad Económica (ej. 69108).'
+  },
+  {
+    titulo: 'Establecimiento y Punto de Expedición',
+    detalle: 'En Marangatu: Facturación y Timbrado → Solicitudes → Documentos Electrónicos → Administración de establecimientos y puntos de expedición (habitualmente 001 / 001).'
+  },
+  {
+    titulo: 'Nº de Timbrado y Fecha de Inicio',
+    detalle: '8 dígitos sin guion y fecha de vigencia (AAAA-MM-DD), desde Generar timbrado facturador electrónico o avisos de Marandú.'
+  },
+  {
+    titulo: 'ID CSC y Código CSC completo',
+    detalle: 'Desde Solicitud y obtención del CSC / buzón Marandú. El ID suele ser 0001 (no el número de acuse) y el código no debe estar cortado.'
+  },
+  {
+    titulo: 'Certificado digital (.p12 / .pfx) y su contraseña',
+    detalle: 'Archivo vigente del prestador (ej. CODE100) + clave real de apertura. Revisar también Descargas y Spam si no aparece.'
+  },
+  {
+    titulo: 'Correo electrónico y dirección fiscal',
+    detalle: 'Para notificaciones y encabezado del comprobante.'
+  }
+];
+
+const WHATSAPP_CHECKLIST_COMPLETO =
+  'Hola! Para iniciar tu alta de Facturación Electrónica (SIFEN) en O.L.G.A., ¿me podrías compartir estos datos?\n\n' +
+  '1) Foto o PDF de tu Constancia de RUC (RUC con DV, Razón Social y Actividad Económica).\n' +
+  '2) Establecimiento y Punto de Expedición electrónicos (habitualmente 001 / 001).\n' +
+  '3) Nº de Timbrado electrónico (8 dígitos sin guion) y fecha de inicio de vigencia (AAAA-MM-DD).\n' +
+  '4) ID CSC (suele ser 0001, no el nº de acuse) y Código CSC completo (buzón Marandú / Solicitud del CSC).\n' +
+  '5) Archivo de certificado digital (.p12 o .pfx, ej. CODE100) y su contraseña real (revisá Descargas y Spam si no lo ubicás).\n' +
+  '6) Correo electrónico de notificaciones y dirección física.\n\n' +
+  '¡Muchas gracias!';
 
 type PresetRubroId =
   | 'escribania'
@@ -352,7 +412,7 @@ const FieldHelpTrigger: React.FC<FieldHelpTriggerProps> = ({
           role="tooltip"
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
-          className="hidden md:block absolute z-40 left-0 top-full mt-2 w-80 p-3.5 rounded-xl bg-[#0F172A] border border-blue-500/40 shadow-2xl text-left normal-case tracking-normal font-normal text-slate-200 animate-fade-in"
+          className="hidden md:block absolute z-40 left-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] p-3.5 rounded-xl bg-[#0F172A] border border-blue-500/40 shadow-2xl text-left normal-case tracking-normal font-normal text-slate-200 animate-fade-in"
         >
           <div className="flex items-start justify-between gap-2 pb-2 mb-2 border-b border-slate-800">
             <span className="font-bold text-xs text-white flex items-center gap-1.5">
@@ -374,14 +434,7 @@ const FieldHelpTrigger: React.FC<FieldHelpTriggerProps> = ({
           </div>
 
           <div className="space-y-2 text-[11px] leading-relaxed">
-            <div>
-              <span className="font-bold text-blue-300 block">Qué es:</span>
-              <p className="text-slate-200">{entry.queEs}</p>
-            </div>
-            <div>
-              <span className="font-bold text-emerald-300 block">Dónde / cómo conseguirlo:</span>
-              <p className="text-slate-200">{entry.dondeConseguirlo}</p>
-            </div>
+            <p className="text-slate-100">{entry.tipRapido}</p>
             {entry.ejemplo && (
               <div className="p-2 rounded-lg bg-slate-950/90 border border-slate-800">
                 <span className="font-bold text-amber-300 text-[10px] uppercase tracking-wider block">
@@ -440,9 +493,10 @@ export const VendorSifenOnboarding: React.FC = () => {
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; title: string; message: string } | null>(null);
   const [editAfterSubmit, setEditAfterSubmit] = useState(false);
 
-  // Modal de ayuda y feedback de copiado WhatsApp
+  // Modal de ayuda, checklist previo colapsable y feedback de copiado WhatsApp
   const [activeHelpKey, setActiveHelpKey] = useState<HelpFieldKey | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [mostrarChecklistPrevio, setMostrarChecklistPrevio] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const hydratedRef = useRef(false);
@@ -754,6 +808,16 @@ export const VendorSifenOnboarding: React.FC = () => {
       setCopiedKey(key);
       window.setTimeout(() => {
         setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 2400);
+    }
+  };
+
+  const handleCopyChecklistCompleto = async () => {
+    const ok = await copyTextSafe(WHATSAPP_CHECKLIST_COMPLETO);
+    if (ok) {
+      setCopiedKey('checklist_completo');
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === 'checklist_completo' ? null : prev));
       }, 2400);
     }
   };
@@ -1084,12 +1148,92 @@ export const VendorSifenOnboarding: React.FC = () => {
           </div>
         )}
 
-        {/* Formulario principal (visible en borrador o si el vendedor elige corregir) */}
+        {/* Bloque colapsable + Formulario principal (visible en borrador o si el vendedor elige corregir) */}
         {(estadoSolicitud === 'BORRADOR' || estadoSolicitud === 'RECHAZADO' || editAfterSubmit) && (
-          <form
-            onSubmit={handleSubmit}
-            className="bg-[#0B1120] border border-gray-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-5"
-          >
+          <>
+            <section className="bg-[#0B1120] border border-blue-500/30 rounded-2xl overflow-hidden shadow-sm">
+              <button
+                type="button"
+                onClick={() => setMostrarChecklistPrevio((prev) => !prev)}
+                aria-expanded={mostrarChecklistPrevio}
+                className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/60 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-blue-500/15 border border-blue-500/30 text-blue-300 flex items-center justify-center shrink-0">
+                    <ClipboardList className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-xs sm:text-sm font-bold text-white">
+                      Qué pedirle al cliente antes de empezar
+                    </h2>
+                    <p className="text-[11px] text-slate-400">
+                      Lista rápida de 6 datos clave para evitar idas y vueltas al cargar la solicitud.
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-300 shrink-0">
+                  <span>{mostrarChecklistPrevio ? 'Ocultar' : 'Ver lista'}</span>
+                  {mostrarChecklistPrevio ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </span>
+              </button>
+
+              {mostrarChecklistPrevio && (
+                <div className="px-4 sm:px-5 pb-4 pt-2 border-t border-gray-800/80 space-y-3">
+                  <ul className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {CHECKLIST_PREVIA_CLIENTE.map((item, idx) => (
+                      <li
+                        key={item.titulo}
+                        className="p-3 rounded-xl bg-slate-950/80 border border-gray-800 flex items-start gap-2.5"
+                      >
+                        <span className="w-5 h-5 rounded-full bg-blue-500/20 border border-blue-400/40 text-blue-300 text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white">{item.titulo}</p>
+                          <p className="text-[11px] text-slate-400 leading-relaxed mt-0.5">{item.detalle}</p>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                    <p className="text-[11px] text-slate-400">
+                      Podés copiar esta lista entera y enviársela al cliente o a su contador por WhatsApp.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyChecklistCompleto()}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                        copiedKey === 'checklist_completo'
+                          ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-200'
+                          : 'bg-emerald-600/15 hover:bg-emerald-600/30 border-emerald-500/35 text-emerald-300'
+                      }`}
+                    >
+                      {copiedKey === 'checklist_completo' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>¡Lista copiada para WhatsApp!</span>
+                        </>
+                      ) : (
+                        <>
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Copiar lista completa por WhatsApp</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <form
+              onSubmit={handleSubmit}
+              className="bg-[#0B1120] border border-gray-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-5"
+            >
             {/* Nombre del vendedor (opcional, ayuda a identificar quién cargó) */}
             <div className="pb-4 border-b border-gray-800/80">
               <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
@@ -1674,7 +1818,8 @@ export const VendorSifenOnboarding: React.FC = () => {
                 )}
               </button>
             </div>
-          </form>
+            </form>
+          </>
         )}
       </div>
 
@@ -1708,11 +1853,18 @@ export const VendorSifenOnboarding: React.FC = () => {
             </div>
 
             <div className="p-5 space-y-3.5 text-xs leading-relaxed">
-              <div className="p-3 rounded-xl bg-slate-950/70 border border-gray-800">
+              <div className="p-3 rounded-xl bg-blue-950/30 border border-blue-500/35">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-blue-300 block mb-1">
+                  Guía rápida
+                </span>
+                <p className="text-white">{activeHelpEntry.tipRapido}</p>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-gray-800">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
                   Qué es
                 </span>
-                <p className="text-slate-100">{activeHelpEntry.queEs}</p>
+                <p className="text-slate-200">{activeHelpEntry.queEs}</p>
               </div>
 
               <div className="p-3 rounded-xl bg-slate-950/70 border border-gray-800">
